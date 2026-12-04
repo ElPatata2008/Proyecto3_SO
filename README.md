@@ -1,0 +1,2 @@
+# Proyecto3_SO
+En estudios cinematográficos y granjas de renderizado en la nube (Cloud Gaming / Render Farms), la generación de escenas complejas supera la capacidad de memoria y cómputo de un único servidor. Para escalar horizontalmente, la carga de trabajo se particiona en lotes independientes (chunks o foto gramas) distribuidos a través de una red de nodos mediante paso de mensajes (MPI), mientras cada nodo explota internamente toda su capacidad local de CPU multinúcleo (OpenMP + Pthreads + C++ Threads) y aceleración gráfica (CUDA).
