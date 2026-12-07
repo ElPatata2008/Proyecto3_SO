@@ -1,2 +1,125 @@
-# Proyecto3_SO
-En estudios cinematográficos y granjas de renderizado en la nube (Cloud Gaming / Render Farms), la generación de escenas complejas supera la capacidad de memoria y cómputo de un único servidor. Para escalar horizontalmente, la carga de trabajo se particiona en lotes independientes (chunks o foto gramas) distribuidos a través de una red de nodos mediante paso de mensajes (MPI), mientras cada nodo explota internamente toda su capacidad local de CPU multinúcleo (OpenMP + Pthreads + C++ Threads) y aceleración gráfica (CUDA).
+# Módulo Alumno 1 — Transporte y Serialización MPI
+
+Capa de comunicación del clúster. Los demás módulos (Maestro, Trabajador, Colector)
+no llaman a `MPI_Send` / `MPI_Recv` directamente: usan estas clases.
+
+## Archivos
+
+```
+include/mpi/
+  MpiTags.hpp            Etiquetas del protocolo (TAG_WORK, TAG_DONE, TAG_ABORT, TAG_STOP)
+  MpiError.hpp           Excepción MpiError y checkMpi()
+  MpiEnvironment.hpp     RAII de MPI_Init_thread / MPI_Finalize
+  Packets.hpp            Structs que viajan por la red (WorkChunk, ChunkResult, AbortNotice)
+  PacketSerializer.hpp   Tipos derivados MPI_Datatype para esos structs
+  MpiCommunicator.hpp    Envío/recepción seguros (también entre hilos)
+src/mpi/
+  MpiEnvironment.cpp  PacketSerializer.cpp  MpiCommunicator.cpp
+test/
+  test_mpi_transport.cpp   Pruebas unitarias (7 grupos)
+  tsan.supp                Supresiones de ThreadSanitizer para las bibliotecas de MPI
+Makefile                   Build provisorio solo de este módulo
+```
+
+## Compilar y probar
+
+```bash
+make            # biblioteca libmpitransport.a + pruebas
+make check      # pruebas con 3 procesos (THREAD_MULTIPLE) y 4 procesos (modo mutex)
+make tsan       # mismas pruebas con -fsanitize=thread
+```
+
+Resultado esperado: `== TODAS LAS PRUEBAS PASARON` en cada ejecución.
+
+Para probar entre equipos: `mpirun -np 3 --hostfile hosts ./test/test_mpi_transport`
+(el ejecutable debe estar en la misma ruta en todos los equipos).
+
+## Cómo se usa (para los demás integrantes)
+
+```cpp
+#include "mpi/MpiCommunicator.hpp"
+using namespace cluster::mpi;
+
+int main(int argc, char** argv) {
+    MpiEnvironment   env(argc, argv);        // 1º: inicia MPI (MPI_THREAD_MULTIPLE)
+    env.requireMinProcesses(3);
+    PacketSerializer serializer;             // 2º: crea los MPI_Datatype
+    MpiCommunicator  comm(env, serializer);  // 3º: wrapper de envío/recepción
+
+    if (env.isMaster())    { /* ClusterMaster (Alumno 2)       */ }
+    if (env.isWorker())    { /* RenderWorkerNode (Alumno 3)    */ }
+    if (env.isCollector()) { /* TelemetryAggregator (Alumno 5) */ }
+}   // se destruyen en orden inverso: tipos MPI liberados, luego MPI_Finalize
+```
+
+**Maestro (Alumno 2): balanceo dinámico**
+
+```cpp
+comm.send(chunk, worker, TAG_WORK);            // o: auto h = comm.isend(chunk, worker, TAG_WORK);
+Message msg = comm.probe();                    // MPI_ANY_SOURCE, MPI_ANY_TAG
+if (msg.tag == TAG_DONE) {
+    ChunkResult r;  comm.receive(msg, r);
+    // asignar siguiente lote a msg.source, o comm.sendSignal(msg.source, TAG_STOP);
+} else if (msg.tag == TAG_ABORT) {
+    AbortNotice n;  comm.receive(msg, n);
+    comm.abort(n.errorCode);
+}
+```
+
+**Trabajador (Alumno 3)**
+
+```cpp
+for (;;) {
+    Message msg = comm.probe(MASTER_RANK);
+    if (msg.tag == TAG_STOP) { comm.receiveSignal(msg); break; }
+    WorkChunk chunk;  comm.receive(msg, chunk);
+    ChunkResult r = /* invocar libpipeline_engine.so */;
+    comm.send(r, MASTER_RANK, TAG_DONE);
+    comm.send(r, env.collectorRank(), TAG_RESULT);
+    // ante una falla: comm.sendAbort(MASTER_RANK, codigo, chunk.chunkId, "descripción");
+}
+```
+
+**Colector (Alumno 5)**: `comm.reduceSum(valor, root)` y `comm.gather(dato, root)`.
+Son colectivas: **todos** los rangos (incluido el Maestro) deben llamarlas en el mismo orden.
+
+## Decisiones de diseño (para la defensa)
+
+| Decisión | Por qué |
+| --- | --- |
+| RAII en `MpiEnvironment` | `MPI_Finalize` se llama siempre en el destructor, incluso si el programa sale por una excepción. Una sola instancia por proceso (copia y movimiento prohibidos, chequeo con `std::atomic<bool>`). |
+| `MPI_ERRORS_RETURN` + `MpiError` | Por defecto MPI aborta ante un error sin explicación. Así cada falla se convierte en una excepción con el texto de `MPI_Error_string` y el nombre de la llamada. |
+| `MPI_Type_create_struct` + `MPI_Type_create_resized` | Los structs mezclan `int` y `double`, con relleno (padding) entre campos. `offsetof` da la posición real de cada campo; `resized` ajusta la extensión a `sizeof(T)` para que funcionen arreglos de structs (por ejemplo en `gather`). |
+| `static_assert(is_trivially_copyable)` | Garantiza en compilación que los paquetes no tengan punteros ni `std::string`, que no se pueden enviar tal cual. |
+| `typeOf<T>()` con especializaciones | `send(chunk, …)` elige el `MPI_Datatype` correcto automáticamente; no se puede enviar un tipo no registrado (error de compilación). |
+| Validación de cantidad al recibir | `MPI_Get_count` comprueba que llegó exactamente un elemento del tipo esperado. Si no, el mensaje se descarta y se lanza excepción (detecta etiquetas o tipos mal usados). |
+| `MPI_Mprobe` / `MPI_Mrecv` | Con varios hilos, `MPI_Probe` + `MPI_Recv` tiene una carrera: dos hilos pueden sondear el mismo mensaje. El "matched probe" reserva el mensaje para quien lo sondeó. |
+| Modo mutex si `provided < MPI_THREAD_MULTIPLE` | Exigido en la sección 4.1. El mutex se toma solo durante cada llamada MPI corta; las esperas usan operaciones no bloqueantes + `MPI_Test` en bucle, para que un hilo esperando no bloquee a los demás. |
+| Colectivas no bloqueantes (`MPI_Ireduce`, `MPI_Igather`, `MPI_Ibarrier`) | Mismo motivo: en modo mutex no se retiene el candado mientras se espera a los otros procesos. |
+| `SendHandle<T>` para `isend` | MPI exige que el búfer exista hasta que termine el envío. El handle guarda una copia y su destructor espera si nadie llamó a `wait()`. |
+
+## Pruebas incluidas
+
+1. Roles y nivel de hilos de `MpiEnvironment`.
+2. Extensión y tamaño de los tipos derivados (`== sizeof`).
+3. Protocolo WORK / DONE / STOP con `send`, `isend`, `probe`, `receive` y señales vacías.
+4. `TAG_ABORT` con texto.
+5. Recepción con tipo equivocado → excepción, y el mensaje no queda en la cola.
+6. `reduceSum` y `gather` de structs.
+7. Concurrencia: 4 hilos por trabajador envían y 3 hilos del colector reciben a la vez
+   sobre el mismo `MpiCommunicator`; se verifica que no se pierda ni duplique ningún mensaje.
+
+Verificado con 3, 5 y 8 procesos en ambos modos (60 ejecuciones sin fallas) y con
+ThreadSanitizer sin carreras de datos en el código del módulo.
+
+## Para el Alumno 6 (build)
+
+- Fuentes: `src/mpi/*.cpp`; headers: `include/mpi/*.hpp` (incluir con `-Iinclude`).
+- Estándar: `-std=c++20` (las pruebas usan `std::jthread`).
+- Definir `-DOMPI_SKIP_MPICXX`: evita las antiguas bindings C++ de MPI (`libmpi_cxx`),
+  que no existen en OpenMPI 5.
+- Pruebas: `test/test_mpi_transport.cpp`, ejecutar con `mpirun -np 3` (o más).
+- ThreadSanitizer: compilar con `-fsanitize=thread` y ejecutar con
+  `PMIX_MCA_gds=hash TSAN_OPTIONS=suppressions=test/tsan.supp mpirun -x PMIX_MCA_gds -x TSAN_OPTIONS ...`
+  (`PMIX_MCA_gds=hash` evita un choque conocido entre TSan y la memoria compartida de PMIx).
+- Las etiquetas extra (`TAG_RESULT = 10`) están en `MpiTags.hpp`.

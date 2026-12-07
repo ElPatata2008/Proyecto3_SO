@@ -1,0 +1,25 @@
+# Supresiones de ThreadSanitizer para las bibliotecas de MPI.
+# OpenMPI no está compilado con TSan, así que sus carreras internas (falsos
+# positivos para nuestro código) se ignoran. Solo se reportan carreras en
+# código del proyecto.
+called_from_lib:libmpi.so
+called_from_lib:libopen-pal.so
+called_from_lib:libopen-rte.so
+called_from_lib:libpmix.so
+called_from_lib:libprrte.so
+called_from_lib:libucp.so
+called_from_lib:libucs.so
+called_from_lib:libevent_core
+called_from_lib:libevent_pthreads
+called_from_lib:libhwloc.so
+race:libmpi.so
+race:libopen-pal.so
+race:libpmix.so
+race:mca_
+mutex:mca_
+mutex:libmpi.so
+mutex:libopen-pal.so
+mutex:libpmix.so
+deadlock:mca_
+deadlock:libmpi.so
+deadlock:libopen-pal.so
