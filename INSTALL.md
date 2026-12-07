@@ -6,7 +6,7 @@
 
     IPv4 de cada uno
     - 25.15.107.50 [yo]
-    - 25.2.2.2
+    - 25.18.81.222 [roci]
     - 
     - 
 
@@ -47,7 +47,7 @@
     $ sudo nano /etc/hosts
     Escribir esto al final y guardan (Ctrl+O > Enter > Ctrl+X). Después se ponen sus IPv4 como en la parte de arriba:
         25.15.107.50 pc-a
-        25.x.x.x pc-b
+        25.18.81.222 pc-b
         25.x.x.x pc-c
         25.x.x.x pc-d
 
