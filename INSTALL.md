@@ -1,149 +1,232 @@
-# Vamos a usar Hamachi para esto, así que necesitamos instalarlo cada uno y unirse a la red:
+# Instalación y configuración del entorno
 
-    https://www.vpn.net
-    - ID de red : cluster-mpi
-    - contraseña: so123
+Equipos conectados con Tailscale sobre WSL. Las IP son propias de cada red: reemplazar `<IP-pc-a>`, etc. por las que entregue `tailscale ip -4`. **pc-a** es el maestro (rank 0).
+Si un paso no indica equipo, se hace en todos.
 
-    IPv4 de cada uno
-    - 25.15.107.50 [yo]
-    - 25.18.81.222 [roci]
-    - 
-    - 
+| Equipo | IP Tailscale | Rol final |
+|---|---|---|
+| pc-a | 100.69.191.1 | Maestro (rank 0) |
+| pc-b | 100.97.193.100| Trabajador (rank 1) |
+| pc-c | `<IP-pc-c>` | Trabajador (rank 2) |
+| pc-d | `<IP-pc-d>` | Colector (rank 3) |
 
-# Hamachi tiene que estar instalado en Windows, y hay que hacer que WSL use la misma red que Windwos:
+## 1. Preparar WSL
 
-    - crea o editar el archivo C:\Users\[usuario]\.wslconfig
-    - Escribir esto dentro del archivo:
-        [wsl2]
-        networkingMode=mirrored
-    TIENE QUE QUEDAR CON EL NOMBRE ".wslconfig"
-    - Usar esto en PowerShell:
-        $ Set-NetFirewallHyperVVMSetting -Name '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -DefaultInboundAction Allow
-        $ wsl --shutdown  
-    - Usar este comando en WSL para comprobar que funcione
-        $ ip addr | grep "25\."
+Todos usan Ubuntu 26.04, para tener la misma versión de Open MPI. En PowerShell como administrador:
 
+    wsl --install -d Ubuntu-26.04
 
-# Instalar MPI en WSL:
+En Ubuntu:
 
-    $ sudo apt update
-    $ sudo apt install openmpi-bin libopenmpi-dev openssh-server build-essential -y
+    sudo apt update
+    sudo apt install openmpi-bin libopenmpi-dev openssh-server build-essential
+    ompi_info | grep "Open MPI:"
 
-    Para confirmar la versión instalada y si el Host es el de Windows:
-    $ ompi_info | grep "Open MPI:"
-    $ mpirun -np 2 hostname
+La versión debe coincidir en todos (5.0.10).
 
-# Crear usuario en WSL. Es importante que todos tengamos un usuario con el mismo nombre.
+Crear el mismo usuario en todos:
 
-    Usen una contraseña simple para el nuevo usuario, será facilitará unas cosas más adelante, podemos coorindar una contraseña para todos:
-    $ sudo adduser mpiuser
-    $ sudo usermod -aG sudo mpiuser
+    sudo adduser mpiuser
+    sudo usermod -aG sudo mpiuser
 
-    Para cambiar de usuario. IMPORTANTE MANTENERSE CON ESE USUARIO DESDE AHORA:
-    $ su - mpiuser
+Editar `/etc/wsl.conf` con `sudo nano /etc/wsl.conf`:
 
-# Configuración
+    [boot]
+    systemd=true
 
-    $ sudo nano /etc/hosts
-    Escribir esto al final y guardan (Ctrl+O > Enter > Ctrl+X). Después se ponen sus IPv4 como en la parte de arriba:
-        25.15.107.50 pc-a
-        25.18.81.222 pc-b
-        25.x.x.x pc-c
-        25.x.x.x pc-d
+    [user]
+    default=mpiuser
 
-    Hay que encender el servidor SSH cada vez que se abra WSL:
-    $ sudo service ssh start
+    [network]
+    generateHosts=false
 
-# Conectar SSH sin contraseña (Sólo pc-a)
+Ejecutar `wsl --shutdown` en PowerShell y volver a abrir Ubuntu.
 
-    Acá es donde se crea una llave para que todos puedan conectarse.
+## 2. Tailscale (dentro de WSL)
 
-    Crear llave:
-    $ ssh-keygen -t ed25519
-    Enter > DEJAR SIN PASSPHRASE > Enter
+    curl -fsSL https://tailscale.com/install.sh | sh
+    sudo tailscale up --hostname pc-a    # pc-b, pc-c o pc-d según el equipo
 
-    Copiar la llave pública del resto:
-    $ ssh-copy-id mpiuser@pc-b
-    yes > contraseña del equipo.
+Abrir el enlace que aparece y entrar a la red del grupo. Comprobar con `tailscale status` y `tailscale ip -4`.
 
-    Intentar entrar al otro equipo:
-    $ ssh pc-b
-    $ exit
+## 3. Nombres y SSH
 
-    Si este comando muestra el nombre del equipo sin preguntar, es porque todo funciona bien:
-    $ ssh pc-b hostname
+Agregar al final de `/etc/hosts` (`sudo nano /etc/hosts`):
 
-# PRUEBA
-    Acá conviene que se cree la carpeta en WSL, ya que debemos de tener todo en la misma ubicación.
+    100.69.191.1 pc-a
+    100.97.193.100 pc-b
+    # agregar pc-c y pc-d cuando tengan IP
 
-    Creen una carpeta nueva para esto:
-    $ mkdir -p ~/mpi-prueba && cd ~/mpi-prueba
+Luego:
+
+    sudo systemctl enable --now ssh
+    ping -c 3 pc-b
+
+## 4. SSH sin contraseña (solo pc-a)
+
+    ssh-keygen -t ed25519          # Enter a todo, sin passphrase
+    ssh-copy-id mpiuser@pc-a       # también a sí mismo
+    ssh-copy-id mpiuser@pc-b       # repetir con pc-c y pc-d
+    ssh pc-b hostname              # no debe pedir contraseña
+
+## 5. Decirle a MPI que use Tailscale
+
+WSL tiene otra red (`eth0`) que no llega a los demás equipos.
+
+    mkdir -p ~/.openmpi ~/.prte
+    echo "btl_tcp_if_include = tailscale0" > ~/.openmpi/mca-params.conf
+    echo "oob_tcp_if_include = tailscale0" > ~/.prte/mca-params.conf
+
+## 6. Prueba básica
+
+En **todos** los equipos:
+
+    mkdir -p ~/mpi-prueba && cd ~/mpi-prueba
+
+Crear el archivo MpiEnvironment.hpp:
+
     $ nano MpiEnvironment.hpp
-    Pegar esto dentro y guardar:
-        #pragma once
-        #include <mpi.h>
 
-        class MpiEnvironment {
-        public:
-            MpiEnvironment(int& argc, char**& argv) {
-                MPI_Init_thread(&argc, &argv, MPI_THREAD_MULTIPLE, &provided_);
-                MPI_Comm_rank(MPI_COMM_WORLD, &rank_);
-                MPI_Comm_size(MPI_COMM_WORLD, &size_);
-            }
-            ~MpiEnvironment() { MPI_Finalize(); }
+Pegar esto dentro y guardar:
 
-            MpiEnvironment(const MpiEnvironment&) = delete;
-            MpiEnvironment& operator=(const MpiEnvironment&) = delete;
+    #pragma once
+    #include <mpi.h>
 
-            int rank() const { return rank_; }
-            int size() const { return size_; }
-            bool multithreadOk() const { return provided_ >= MPI_THREAD_MULTIPLE; }
-
-        private:
-            int provided_ = 0, rank_ = 0, size_ = 0;
-        };
-    $ nano prueba.cpp
-    Pegar esto dentro y guardar:
-        #include "MpiEnvironment.hpp"
-        #include <cstdio>
-        #include <cstring>
-        #include <unistd.h>
-
-        int main(int argc, char** argv) {
-            MpiEnvironment env(argc, argv);
-
-            char host[64];
-            gethostname(host, sizeof host);
-            printf("[Rank %d de %d] corriendo en %s | multihilo: %s\n",
-                env.rank(), env.size(), host, env.multithreadOk() ? "SI" : "NO");
-
-            const int TAG = 99;
-            char msg[100];
-
-            if (env.rank() == 0) {
-                strcpy(msg, "Hola desde el Maestro!");
-                MPI_Send(msg, 100, MPI_CHAR, 1, TAG, MPI_COMM_WORLD);
-                MPI_Recv(msg, 100, MPI_CHAR, 1, TAG, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-                printf("[Rank 0] Respuesta recibida: \"%s\"\n", msg);
-            } else if (env.rank() == 1) {
-                MPI_Recv(msg, 100, MPI_CHAR, 0, TAG, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-                printf("[Rank 1] Recibi: \"%s\"\n", msg);
-                strcpy(msg, "Recibido fuerte y claro!");
-                MPI_Send(msg, 100, MPI_CHAR, 0, TAG, MPI_COMM_WORLD);
-            }
-            return 0;
+    class MpiEnvironment {
+    public:
+        MpiEnvironment(int& argc, char**& argv) {
+            MPI_Init_thread(&argc, &argv, MPI_THREAD_MULTIPLE, &provided_);
+            MPI_Comm_rank(MPI_COMM_WORLD, &rank_);
+            MPI_Comm_size(MPI_COMM_WORLD, &size_);
         }
-    $ mpicxx -std=c++17 prueba.cpp -o prueba
+        ~MpiEnvironment() { MPI_Finalize(); }
 
-    En la misma carpeta (~/mpi-prueba):
-    $ nano hosts
-    Pegar esto y guardar:
-        pc-a slots=1
-        pc-b slots=1
-    
-    $ cd ~/mpi-prueba 
-    Por ahora somos 2, pero cuando seamos todos se cambia "-np 4":
-    $ mpirun -np 2 --hostfile hosts \
-        --mca btl_tcp_if_include 25.0.0.0/8 \
-        --mca oob_tcp_if_include 25.0.0.0/8 \
-        ./prueba
+        MpiEnvironment(const MpiEnvironment&) = delete;
+        MpiEnvironment& operator=(const MpiEnvironment&) = delete;
+
+        int rank() const { return rank_; }
+        int size() const { return size_; }
+        bool multithreadOk() const { return provided_ >= MPI_THREAD_MULTIPLE; }
+
+    private:
+        int provided_ = 0, rank_ = 0, size_ = 0;
+    };
+
+Crear el archivo prueba.cpp:
+
+    $ nano prueba.cpp
+
+Pegar esto dentro y guardar:
+
+    #include "MpiEnvironment.hpp"
+    #include <cstdio>
+    #include <cstring>
+    #include <unistd.h>
+
+    int main(int argc, char** argv) {
+        MpiEnvironment env(argc, argv);
+
+        char host[64];
+        gethostname(host, sizeof host);
+        printf("[Rank %d de %d] corriendo en %s | multihilo: %s\n",
+            env.rank(), env.size(), host, env.multithreadOk() ? "SI" : "NO");
+
+        const int TAG = 99;
+        char msg[100];
+
+        if (env.rank() == 0) {
+            strcpy(msg, "Hola desde el Maestro!");
+            MPI_Send(msg, 100, MPI_CHAR, 1, TAG, MPI_COMM_WORLD);
+            MPI_Recv(msg, 100, MPI_CHAR, 1, TAG, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+            printf("[Rank 0] Respuesta recibida: \"%s\"\n", msg);
+        } else if (env.rank() == 1) {
+            MPI_Recv(msg, 100, MPI_CHAR, 0, TAG, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+            printf("[Rank 1] Recibi: \"%s\"\n", msg);
+            strcpy(msg, "Recibido fuerte y claro!");
+            MPI_Send(msg, 100, MPI_CHAR, 0, TAG, MPI_COMM_WORLD);
+        }
+        return 0;
+    }
+
+Compilar en todos:
+
+    mpicxx -std=c++17 prueba.cpp -o prueba
+
+En pc-a, crear `~/mpi-prueba/hosts`:
+
+    pc-a slots=1
+    pc-b slots=1
+
+Ejecutar desde pc-a:
+
+    timeout 30 mpirun -np 2 --hostfile hosts hostname
+    timeout 30 mpirun -np 2 --hostfile hosts ./prueba
+
+## 7. Carpeta compartida con NFS
+
+Todos ven `/opt/rendercluster`, que vive en pc-a.
+
+En pc-a:
+
+    sudo apt install nfs-kernel-server
+    sudo mkdir -p /opt/rendercluster
+    sudo chown mpiuser:mpiuser /opt/rendercluster
+    id mpiuser                     # anotar uid y gid
+
+Agregar a `/etc/exports`, reemplazando 1001 por el uid y gid anotados:
+
+    /opt/rendercluster 100.64.0.0/10(rw,sync,no_subtree_check,all_squash,anonuid=1001,anongid=1001)
+
+Activar:
+
+    sudo systemctl enable --now nfs-kernel-server
+    sudo exportfs -ra
+
+En los demás equipos:
+
+    sudo apt install nfs-common
+    sudo mkdir -p /opt/rendercluster
+    sudo mount -t nfs pc-a:/opt/rendercluster /opt/rendercluster
+
+Para que se monte solo, agregar a `/etc/fstab`:
+
+    pc-a:/opt/rendercluster /opt/rendercluster nfs _netdev,noauto,x-systemd.automount 0 0
+
+Probar: `touch /opt/rendercluster/prueba.txt` en pc-b y verificar con `ls` en pc-a.
+
+## 8. Compilar y probar el proyecto (desde pc-a)
+
+Copiar el archivo entregado a la carpeta compartida y descomprimirlo (desde la carpeta donde se descargó):
+
+    cp Proyecto3_Equipo1.tar.gz /opt/rendercluster/
+    cd /opt/rendercluster
+    tar -xzf Proyecto3_Equipo1.tar.gz
+    cd Proyecto3_Equipo1-1.0
+
+Compilar y probar:
+
+    ./configure
+    make
+    make check
+
+`make check` prueba en un solo equipo. Para probar entre equipos, revisar que `hostfile` tenga sus nombres y ejecutar:
+
+    timeout 60 mpirun --oversubscribe -np 3 --hostfile hostfile $PWD/test/test_mpi_transport
+
+Para ThreadSanitizer:
+
+    make clean
+    ./configure --enable-tsan
+    make check
+
+## Problemas frecuentes
+
+| Síntoma | Qué hacer |
+|---|---|
+| SSH: `Connection refused` | En ese equipo: `sudo systemctl enable --now ssh` |
+| SSH: `Connection timed out` | Revisar `tailscale status` en ambos |
+| `mpirun` se queda pegado | Revisar el paso 5 en todos los equipos |
+| Aviso `invalid if_inexclude` | Borrar `~/.prte/mca-params.conf` en todos |
+| `prted: command not found` | Comparar versiones de Open MPI |
+| Desaparecen los nombres pc-a, pc-b | Revisar `generateHosts=false` |
+| `couldn't open the help file` | Leer el error que aparece debajo |

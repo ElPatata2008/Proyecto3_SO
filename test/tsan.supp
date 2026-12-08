@@ -5,7 +5,6 @@
 called_from_lib:libmpi.so
 called_from_lib:libopen-pal.so
 called_from_lib:libopen-rte.so
-called_from_lib:libpmix.so
 called_from_lib:libprrte.so
 called_from_lib:libucp.so
 called_from_lib:libucs.so
