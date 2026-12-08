@@ -123,3 +123,79 @@ ThreadSanitizer sin carreras de datos en el código del módulo.
   `PMIX_MCA_gds=hash TSAN_OPTIONS=suppressions=test/tsan.supp mpirun -x PMIX_MCA_gds -x TSAN_OPTIONS ...`
   (`PMIX_MCA_gds=hash` evita un choque conocido entre TSan y la memoria compartida de PMIx).
 - Las etiquetas extra (`TAG_RESULT = 10`) están en `MpiTags.hpp`.
+
+---
+
+# Módulo Bastián (Alumno 3) — Nodo Trabajador y Adaptador
+
+Corre en los rangos 1 .. K-2. Recibe lotes del Maestro, los procesa con
+`libpipeline_engine.so` y manda el resultado al Colector y al Maestro.
+Todo lo de red pasa por el `MpiCommunicator` de Pedro.
+
+## Archivos
+
+```
+include/worker/   src/worker/
+  EngineAdapter      Adapter sobre la API en C de libpipeline_engine.so
+  RenderWorkerNode   Bucle del nodo trabajador
+  CanalMpi           Envío y recepción sobre MpiCommunicator
+  CanalTrabajador    Interfaz de red del nodo (para probarlo sin MPI)
+  ProcesadorChunks   Interfaz del motor (para probarlo sin GPU)
+test/worker/
+  test_worker_falso.cpp     Bucle del nodo con red y motor falsos
+  test_worker_mpi.cpp       Con mpirun: maestro y colector de prueba + nodos reales
+  test_engine_adapter.cpp   EngineAdapter contra la .so real
+  run_worker_tests.sh       Lo que corre make check
+  probar_con_motor.sh       Pruebas con la .so real
+```
+
+## Uso en el main
+
+```cpp
+if (env.isWorker()) {
+    cluster::worker::CanalMpi canal(comm, env.collectorRank());
+    cluster::worker::EngineAdapter motor;
+    cluster::worker::RenderWorkerNode nodo(canal, motor);
+    nodo.ejecutar();              // vuelve con STOP, ABORT o falla del motor
+    auto totales = nodo.resumen();
+}
+```
+
+## Protocolo
+
+| Llega del Maestro | El nodo hace |
+| --- | --- |
+| `TAG_WORK` + `WorkChunk` | Procesa el lote. Manda `ChunkResult` al Colector (`TAG_RESULT`) y después al Maestro (`TAG_DONE`). |
+| `TAG_STOP` | Termina. |
+| `TAG_ABORT` (con o sin `AbortNotice`) | Termina. |
+| (el motor falla) | Manda `AbortNotice` al Maestro con el error de `pipeline_last_error()` y termina sin esperar más mensajes. |
+
+## Decisiones de diseño
+
+| Decisión | Por qué |
+| --- | --- |
+| Patrón Adapter | El clúster no conoce la API en C ni sus códigos. Si cambia el motor, solo cambia `EngineAdapter`. |
+| Un `EngineAdapter` por proceso | La .so tiene un solo motor global. Se controla con un `std::atomic<bool>`. Calza con 1 proceso MPI por GPU. |
+| `wait_and_destroy` también si falla `start` | El motor queda limpio para el siguiente lote. |
+| Interfaces `CanalTrabajador` y `ProcesadorChunks` | El bucle se prueba sin MPI y sin GPU. |
+| No esperar después de una falla | El nodo nunca queda bloqueado en un `probe`. |
+| `try/catch` alrededor del motor | Una excepción no deja al Maestro esperando un `TAG_DONE`. |
+| Solo el hilo principal usa MPI | Las hebras de la .so no tocan MPI; el nodo espera en `wait_and_destroy` y después reporta. |
+
+## Pruebas
+
+```bash
+make check                                       # incluye test/worker/run_worker_tests.sh
+./test/worker/probar_con_motor.sh /ruta/motor    # con la .so real (include/ y lib/)
+```
+
+## Notas para el resto
+
+- Sofía: el nodo no pide su primer lote; el Maestro le manda uno de entrada.
+- Sofía / Diego: `ejecutar()` puede lanzar `MpiError` si se cae la red. Conviene atraparlo en el main y llamar a `comm.abort()`.
+- Diego: `nodo.resumen()` trae los totales del nodo para el `reduceSum`.
+- Benja: el adaptador espera esta función, válida después de `pipeline_wait_and_destroy`:
+  `typedef struct { int paquetes; double norma_malla; double energia_cinetica; } pipeline_metrics_t;`
+  `int pipeline_get_metrics(pipeline_metrics_t* salida);`
+  Cuando esté, se compila con `-DPIPELINE_TIENE_METRICAS`. Mientras no exista, las métricas salen en 0.
+- Rocío: cuando el motor esté en el repo, agregar `src/worker/EngineAdapter.cpp` a `libworker.a` y `test/worker/test_engine_adapter.cpp` a `check_PROGRAMS`, enlazando la .so.
