@@ -8,20 +8,7 @@
 #include <stdexcept>
 #include <string>
 
-// ! Provisorio hasta que Benja agregue pipeline_get_metrics() a pipeline_api.h.
-// ! Símbolo débil: si la .so no la trae, queda en nullptr y las métricas salen en 0.
-// ! Cuando exista, compilar con -DPIPELINE_TIENE_METRICAS (y este bloque deja de usarse).
-#ifndef PIPELINE_TIENE_METRICAS
-extern "C" {
-typedef struct {
-    int    paquetes;
-    double norma_malla;       /* acumulado de Alfa (CUDA) */
-    double energia_cinetica;  /* acumulado de Beta (OpenMP) */
-} pipeline_metrics_t;
-
-int pipeline_get_metrics(pipeline_metrics_t* salida) __attribute__((weak));
-}
-#endif
+// * pipeline_get_metrics() y pipeline_metrics_t vienen de pipeline_api.h (Alumno 4)
 
 namespace cluster::worker {
 
@@ -49,7 +36,7 @@ EngineAdapter::~EngineAdapter() {
 }
 
 bool EngineAdapter::tieneMetricas() {
-    return pipeline_get_metrics != nullptr;
+    return true;  // * la .so ya exporta pipeline_get_metrics()
 }
 
 ResultadoLote EngineAdapter::procesar(const WorkChunk& chunk) {
@@ -91,12 +78,10 @@ ResultadoLote EngineAdapter::procesar(const WorkChunk& chunk) {
     if (despachados < 0) return fallar(despachados, false);
 
     r.packets = despachados;
-    if (pipeline_get_metrics != nullptr) {
-        pipeline_metrics_t m{};
-        if (pipeline_get_metrics(&m) == PIPELINE_OK) {
-            r.meshNorm      = m.norma_malla;
-            r.kineticEnergy = m.energia_cinetica;
-        }
+    pipeline_metrics_t m{};
+    if (pipeline_get_metrics(&m) == PIPELINE_OK) {
+        r.meshNorm      = m.norma_malla;
+        r.kineticEnergy = m.energia_cinetica;
     }
     r.elapsedMs = msDesde(inicio);
     return salida;

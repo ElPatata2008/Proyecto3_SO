@@ -20,9 +20,13 @@ AC_ARG_VAR([NVCC], [Compilador CUDA])
 
 AC_PATH_PROG([NVCC], [nvcc], [no])
 
-AM_CONDITIONAL(
-    [HAVE_CUDA_COMPILER],
-    [test "x$NVCC" != xno]
+# La condición debe ir en la misma línea que AM_CONDITIONAL: si queda en
+# una línea aparte, ./configure sale con "syntax error near unexpected token ;".
+AM_CONDITIONAL([HAVE_CUDA_COMPILER], [test "x$NVCC" != xno])
+
+AS_IF(
+    [test "x$NVCC" = xno],
+    [AC_MSG_WARN([No se encontro nvcc: el motor de mallas usara el respaldo en CPU (src/engine/MotorMallaCPU.cpp)])]
 )
 
 # Comprobar MPI
@@ -47,10 +51,7 @@ AC_ARG_ENABLE(
     [AS_HELP_STRING([--enable-tsan], [Activar ThreadSanitizer])]
 )
 
-AM_CONDITIONAL(
-    [TSAN],
-    [test "x$enable_tsan" = xyes]
-)
+AM_CONDITIONAL([TSAN], [test "x$enable_tsan" = xyes])
 
 AC_CONFIG_FILES([Makefile])
 

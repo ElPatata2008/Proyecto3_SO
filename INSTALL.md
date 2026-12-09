@@ -5,10 +5,10 @@ Si un paso no indica equipo, se hace en todos.
 
 | Equipo | IP Tailscale | Rol final |
 |---|---|---|
-| pc-a | 100.69.191.1 | Maestro (rank 0) |
-| pc-b | 100.97.193.100| Trabajador (rank 1) |
-| pc-c | `<IP-pc-c>` | Trabajador (rank 2) |
-| pc-d | `<IP-pc-d>` | Colector (rank 3) |
+| pc-a | 100.69.191.1   | Maestro (rank 0) |
+| pc-b | 100.97.193.100 | Trabajador (rank 1) |
+| pc-c | 100.98.169.25  | Trabajador (rank 2) |
+| pc-d | 100.77.245.0   | Colector (rank 3) |
 
 ## 1. Preparar WSL
 
@@ -76,6 +76,7 @@ WSL tiene otra red (`eth0`) que no llega a los demás equipos.
     mkdir -p ~/.openmpi ~/.prte
     echo "btl_tcp_if_include = tailscale0" > ~/.openmpi/mca-params.conf
     echo "oob_tcp_if_include = tailscale0" > ~/.prte/mca-params.conf
+    cat ~/.openmpi/mca-params.conf ~/.prte/mca-params.conf
 
 ## 6. Prueba básica
 

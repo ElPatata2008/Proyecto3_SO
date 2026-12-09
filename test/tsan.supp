@@ -1,19 +1,29 @@
-# Supresiones de ThreadSanitizer para las bibliotecas de MPI.
-# OpenMPI no está compilado con TSan, así que sus carreras internas (falsos
-# positivos para nuestro código) se ignoran. Solo se reportan carreras en
-# código del proyecto.
+# =============================================================================
+# Supresiones de ThreadSanitizer (make check con ./configure --enable-tsan)
+# -----------------------------------------------------------------------------
+# Solo se suprimen avisos que nacen DENTRO de bibliotecas externas que no
+# fueron compiladas con -fsanitize=thread. TSan no ve su sincronización
+# interna y reporta "carreras" que no existen. Las carreras en código del
+# proyecto se siguen reportando.
+#
+# Importante: "called_from_lib" solo se usa con bibliotecas que nunca se
+# descargan. Con una biblioteca que OpenMPI carga y descarga como plugin
+# (libpmix, mca_*), TSan termina el proceso con código 66 ("library ... is
+# unloaded"); para esas se usan reglas race:/mutex:/deadlock:.
+# =============================================================================
+
+# --- OpenMPI (núcleo, siempre cargado) -------------------------------------
 called_from_lib:libmpi.so
 called_from_lib:libopen-pal.so
 called_from_lib:libopen-rte.so
-called_from_lib:libprrte.so
-called_from_lib:libucp.so
-called_from_lib:libucs.so
-called_from_lib:libevent_core
-called_from_lib:libevent_pthreads
-called_from_lib:libhwloc.so
-race:libmpi.so
-race:libopen-pal.so
+
+# --- OpenMPI / PMIx / PRRTE (plugins que se cargan y descargan) ------------
 race:libpmix.so
+race:libprrte.so
+race:libucp.so
+race:libucs.so
+race:libevent
+race:libhwloc.so
 race:mca_
 mutex:mca_
 mutex:libmpi.so
@@ -22,3 +32,12 @@ mutex:libpmix.so
 deadlock:mca_
 deadlock:libmpi.so
 deadlock:libopen-pal.so
+
+# --- OpenMP (libgomp) ---------------------------------------------------------
+# libgomp no está compilado con TSan: no ve las barreras del "#pragma omp
+# parallel", así que reporta como carrera el acceso del hilo maestro y de los
+# hilos del equipo OpenMP al mismo dato, aunque estén separados por la barrera
+# implícita. Todos esos avisos tienen una función "._omp_fn" (la región
+# paralela) en la pila.
+called_from_lib:libgomp.so
+race:_omp_fn

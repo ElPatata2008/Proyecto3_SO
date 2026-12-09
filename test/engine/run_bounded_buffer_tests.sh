@@ -1,4 +1,3 @@
-
 #!/bin/bash
 
 set -e
@@ -13,7 +12,7 @@ OUT="${TMPDIR:-/tmp}/test_bounded_buffer_$$"
 trap 'rm -f "$OUT"' EXIT
 
 # Compilar
-g++ -std=c++17 -Wall -Wextra -Wpedantic -pthread \
+g++ -std=c++20 -Wall -Wextra -Wpedantic -pthread \
     -I"$ROOT/include" \
     "$ROOT/test/engine/test_bounded_buffer.cpp" \
     -o "$OUT"

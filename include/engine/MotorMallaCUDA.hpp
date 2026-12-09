@@ -18,7 +18,7 @@ private:
 
     double normaAcumulada = 0.0;
 
-    std::mutex mutex;
+    mutable std::mutex mutex;  // mutable: se bloquea en obtenerNormaAcumulada() const
 
 public:
 

@@ -117,7 +117,8 @@ std::vector<Particula> crearParticulas(std::uint64_t id) {
 
         double vy = 0.02 * ((i % 9) - 4);
 
-        double vz = 0.015 * ((indice % 11) - 5);
+        // static_cast<int>: (indice % 11) es uint64_t y restarle 5 daba un número gigante
+        double vz = 0.015 * (static_cast<int>(indice % 11) - 5);
 
         particulas.push_back({masa, vx, vy, vz});
     }

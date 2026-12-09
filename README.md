@@ -1,3 +1,100 @@
+# Proyecto 3 — Clúster Distribuido de Renderizado y Simulación Física
+
+Arquitectura híbrida MPI + CUDA + OpenMP + Pthreads + C++ Threads (Sistemas Operativos 2026-2, U. de Talca).
+
+| Rango MPI | Rol | Módulo |
+| --- | --- | --- |
+| 0 | Maestro: lee el escenario, reparte lotes bajo demanda | `src/master` (Alumno 2) |
+| 1 .. K-2 | Trabajadores: procesan lotes con `libpipeline_engine.so` | `src/worker` (Alumno 3), `src/engine` (Alumno 4) |
+| K-1 | Colector: recibe resultados, reduce métricas y emite el reporte | `src/telemetry` (Alumno 5) |
+
+Todos se comunican a través de la capa `src/mpi` (Alumno 1). El programa
+principal que los une es `src/main.cpp` (ejecutable `render_cluster`).
+
+## Compilar
+
+```bash
+autoreconf -fi
+./configure                 # agrega --enable-tsan para compilar con ThreadSanitizer
+make
+make check                  # 7 suites de pruebas de todos los módulos
+```
+
+Si `configure` no encuentra `nvcc`, el motor de mallas usa el respaldo en CPU
+(`src/engine/MotorMallaCPU.cpp`, mismo cálculo que el kernel CUDA). Así el
+programa se compila y prueba en cualquier equipo; en los nodos con GPU se usa CUDA.
+
+## Ejecutar
+
+```bash
+mpirun -np 4 --hostfile hostfile ./render_cluster test/escenario_global.work
+```
+
+El ejecutable y `lib/libpipeline_engine.so` deben estar en la **misma ruta** en
+todos los equipos (por ejemplo, cada uno hace `git pull` y `make` en `~/proyecto3`).
+El archivo de escenario solo lo lee el Maestro.
+
+Opciones:
+
+| Opción | Efecto |
+| --- | --- |
+| `--base-ms <ms>` | Tiempo de la escena con 1 trabajador, para el speedup real |
+| `--csv <archivo>` | Exporta la bitácora de lotes (llegada, rango, métricas) |
+| `--bitacora` | Imprime la bitácora completa antes del reporte |
+
+Formato de `escenario_global.work` (sección 4.3 del enunciado):
+
+```
+<Total_Chunks_Escena> <Capacidad_Queue_Local>
+<Num_Gamma_Threads>   <Tiempo_Despacho_Gamma>
+<Num_Alfa_Threads>    <Paquetes_Alfa_Por_Chunk>
+<Num_Beta_Threads>    <Paquetes_Beta_Por_Chunk>
+```
+
+Cada lote procesa `Alfa_Threads × Paquetes_Alfa + Beta_Threads × Paquetes_Beta`
+paquetes (20 con el escenario de ejemplo: 16 lotes → 320 paquetes).
+
+## Estudio de escalabilidad (1, 2, 4 y 8 procesos MPI)
+
+Con `-np K` hay `K - 2` trabajadores; el enunciado exige `K >= 3`, así que con
+1 o 2 procesos el programa se niega a correr (no hay Maestro + Trabajador + Colector).
+Para la tabla de 1, 2, 4 y 8 se puede medir con 1, 2, 4 y 8 **trabajadores**
+(`-np 3`, `4`, `6` y `10`) y explicarlo en el informe. Para medir:
+
+```bash
+# 1) Base: 1 trabajador
+mpirun -np 3 --hostfile hostfile ./render_cluster test/escenario_global.work
+#    anotar "Tiempo total distribuido" (por ejemplo 950 ms)
+
+# 2) Con más procesos, pasando la base para el speedup real
+mpirun -np 4 --hostfile hostfile ./render_cluster test/escenario_global.work --base-ms 950
+mpirun -np 8 --hostfile hostfile ./render_cluster test/escenario_global.work --base-ms 950
+```
+
+Para 8 procesos con 4 equipos, usar `slots=2` en el hostfile.
+
+## Verificación de enlace
+
+```bash
+ldd render_cluster lib/libpipeline_engine.so
+```
+
+Debe mostrar `libpipeline_engine.so`, `libmpi.so`, `libgomp.so`, `libstdc++.so` y,
+si se compiló con CUDA, `libcudart.so`. En glibc 2.34 o superior (Ubuntu 22.04+)
+`libpthread` ya forma parte de `libc.so.6`, por eso puede no aparecer por separado.
+
+---
+
+# Módulo Alumno 5 — Telemetría y Reducción Global
+
+`TelemetryAggregator` (rango K-1) recibe un `ChunkResult` por lote (`TAG_RESULT`) y lo
+anota en `ClusterBitacora`. El Maestro le avisa con `TAG_STOP` cuántos lotes hubo, y el
+Colector sigue recibiendo hasta tenerlos todos (MPI no garantiza orden entre emisores
+distintos). Después `reducir()` (colectiva) suma las métricas con `MPI_Reduce`, arma la
+tabla por rango con `MPI_Gather` y verifica que la bitácora calce con la reducción.
+
+---
+
 # Módulo Alumno 1 — Transporte y Serialización MPI
 
 Capa de comunicación del clúster. Los demás módulos (Maestro, Trabajador, Colector)
@@ -18,17 +115,12 @@ src/mpi/
 test/
   test_mpi_transport.cpp   Pruebas unitarias (7 grupos)
   tsan.supp                Supresiones de ThreadSanitizer para las bibliotecas de MPI
-Makefile                   Build provisorio solo de este módulo
+
 ```
 
-## Compilar y probar
+## Pruebas
 
-```bash
-make            # biblioteca libmpitransport.a + pruebas
-make check      # pruebas con 3 procesos (THREAD_MULTIPLE) y 4 procesos (modo mutex)
-make tsan       # mismas pruebas con -fsanitize=thread
-```
-
+`make check` ejecuta `test/run_tests.sh`: 3 procesos (THREAD_MULTIPLE) y 4 procesos (modo mutex).
 Resultado esperado: `== TODAS LAS PRUEBAS PASARON` en cada ejecución.
 
 Para probar entre equipos: `mpirun -np 3 --hostfile hosts ./test/test_mpi_transport`
@@ -194,8 +286,5 @@ make check                                       # incluye test/worker/run_worke
 - Sofía: el nodo no pide su primer lote; el Maestro le manda uno de entrada.
 - Sofía / Diego: `ejecutar()` puede lanzar `MpiError` si se cae la red. Conviene atraparlo en el main y llamar a `comm.abort()`.
 - Diego: `nodo.resumen()` trae los totales del nodo para el `reduceSum`.
-- Benja: el adaptador espera esta función, válida después de `pipeline_wait_and_destroy`:
-  `typedef struct { int paquetes; double norma_malla; double energia_cinetica; } pipeline_metrics_t;`
-  `int pipeline_get_metrics(pipeline_metrics_t* salida);`
-  Cuando esté, se compila con `-DPIPELINE_TIENE_METRICAS`. Mientras no exista, las métricas salen en 0.
-- Rocío: cuando el motor esté en el repo, agregar `src/worker/EngineAdapter.cpp` a `libworker.a` y `test/worker/test_engine_adapter.cpp` a `check_PROGRAMS`, enlazando la .so.
+- `pipeline_get_metrics()` ya está en `pipeline_api.h`; el adaptador la usa directamente.
+- `EngineAdapter.cpp` se compila en `render_cluster` y en `test/worker/test_engine_adapter`, enlazados con la .so.

@@ -1,0 +1,43 @@
+# Archivos generados por autotools (se regeneran con: autoreconf -fi)
+Makefile
+Makefile.in
+aclocal.m4
+autom4te.cache/
+config.h
+config.h.in
+config.h.in~
+config.log
+config.status
+configure
+configure~
+stamp-h1
+ar-lib
+compile
+depcomp
+install-sh
+missing
+test-driver
+COPYING
+.deps/
+.dirstamp
+
+# Compilación
+*.o
+*.a
+*.so
+build/
+lib/
+render_cluster
+test/test_mpi_transport
+test/engine/test_pipeline_api
+test/worker/test_worker_falso
+test/worker/test_worker_mpi
+test/worker/test_engine_adapter
+test/worker/con_motor/
+test/telemetry/test_cluster_bitacora
+test/telemetry/test_telemetry_mpi
+
+# Resultados de pruebas
+*.log
+*.trs
+*.csv

@@ -9,6 +9,11 @@ AM_CXXFLAGS = -std=c++20 -Wall -Wextra -pthread
 
 AM_LDFLAGS = -pthread
 
+# Los scripts .sh de las pruebas se ejecutan con bash: así no dependen del
+# permiso de ejecución (que se pierde al editar o hacer commit desde Windows).
+TEST_EXTENSIONS = .sh
+SH_LOG_COMPILER = bash
+
 # ThreadSanitizer
 if TSAN
 AM_CXXFLAGS += -fsanitize=thread -g -O1
@@ -48,6 +53,32 @@ libworker_a_SOURCES = \
     include/worker/CanalMpi.hpp \
     include/worker/ProcesadorChunks.hpp \
     include/worker/EngineAdapter.hpp
+
+
+# ==========================================
+# ALUMNO 2: MAESTRO Y BALANCEO DINAMICO
+# ==========================================
+
+noinst_LIBRARIES += libmaster.a
+
+libmaster_a_SOURCES = \
+    src/master/ClusterMaster.cpp \
+    src/master/DynamicLoadBalancer.cpp \
+    include/master/ClusterMaster.hpp \
+    include/master/DynamicLoadBalancer.hpp
+
+
+# ==========================================
+# ALUMNO 5: TELEMETRIA Y REDUCCION GLOBAL
+# ==========================================
+
+noinst_LIBRARIES += libtelemetry.a
+
+libtelemetry_a_SOURCES = \
+    src/telemetry/ClusterBitacora.cpp \
+    src/telemetry/TelemetryAggregator.cpp \
+    include/telemetry/ClusterBitacora.hpp \
+    include/telemetry/TelemetryAggregator.hpp
 
 
 # ==========================================
@@ -109,58 +140,125 @@ ENGINE_TSAN_LINKFLAGS =
 endif
 
 
-if HAVE_CUDA_COMPILER
-
 noinst_DATA = lib/libpipeline_engine.so
 
-lib/libpipeline_engine.so: \
+ENGINE_DEPS = \
     src/engine/pipeline_api.cpp \
     src/engine/SolverFisicaOMP.cpp \
     src/engine/MotorMallaCUDA.cu \
+    src/engine/MotorMallaCPU.cpp \
     include/pipeline_api.h \
     include/engine/BoundedBuffer.hpp \
     include/engine/MotorMallaCUDA.hpp \
     include/engine/SolverFisicaOMP.hpp
 
+# -soname: los programas registran la dependencia como "libpipeline_engine.so"
+# y la encuentran en tiempo de ejecución gracias al rpath $ORIGIN/lib.
+lib/libpipeline_engine.so: $(ENGINE_DEPS)
 	$(MKDIR_P) build/engine lib
-
 	$(CXX) -O2 $(AM_CXXFLAGS) -fPIC -fopenmp \
 	    -I$(top_srcdir)/include \
-	    -c src/engine/pipeline_api.cpp \
+	    -c $(top_srcdir)/src/engine/pipeline_api.cpp \
 	    -o build/engine/pipeline_api.o
-
 	$(CXX) -O2 $(AM_CXXFLAGS) -fPIC -fopenmp \
 	    -I$(top_srcdir)/include \
-	    -c src/engine/SolverFisicaOMP.cpp \
+	    -c $(top_srcdir)/src/engine/SolverFisicaOMP.cpp \
 	    -o build/engine/SolverFisicaOMP.o
-
+if HAVE_CUDA_COMPILER
 	$(NVCC) -std=c++20 -O2 \
 	    -Xcompiler=-fPIC \
 	    $(ENGINE_TSAN_NVCCFLAGS) \
 	    -I$(top_srcdir)/include \
-	    -c src/engine/MotorMallaCUDA.cu \
+	    -c $(top_srcdir)/src/engine/MotorMallaCUDA.cu \
 	    -o build/engine/MotorMallaCUDA.o
-
 	$(NVCC) -shared \
 	    build/engine/pipeline_api.o \
 	    build/engine/SolverFisicaOMP.o \
 	    build/engine/MotorMallaCUDA.o \
 	    -Xcompiler=-fopenmp \
 	    -Xcompiler=-pthread \
+	    -Xlinker -soname=libpipeline_engine.so \
 	    -lgomp \
 	    $(ENGINE_TSAN_LINKFLAGS) \
 	    -o $@
+else
+	$(CXX) -O2 $(AM_CXXFLAGS) -fPIC \
+	    -I$(top_srcdir)/include \
+	    -c $(top_srcdir)/src/engine/MotorMallaCPU.cpp \
+	    -o build/engine/MotorMallaCPU.o
+	$(CXX) -shared $(AM_CXXFLAGS) -fopenmp \
+	    build/engine/pipeline_api.o \
+	    build/engine/SolverFisicaOMP.o \
+	    build/engine/MotorMallaCPU.o \
+	    -Wl,-soname,libpipeline_engine.so \
+	    -o $@
+endif
 
-# Prueba de la API
+# rpath $ORIGIN/lib: render_cluster (en la raíz) encuentra lib/ junto a él;
+# $ORIGIN/../../lib: lo mismo para las pruebas en test/<modulo>/.
+MOTOR_LINK_OPTS = $(AM_LDFLAGS) -L$(top_builddir)/lib \
+                 -Wl,-rpath,'$$ORIGIN/lib' -Wl,-rpath,'$$ORIGIN/../../lib'
+ENGINE_LIBS = -lpipeline_engine
+
+# Prueba de la API del motor
 check_PROGRAMS += test/engine/test_pipeline_api
 
 test_engine_test_pipeline_api_SOURCES = \
     test/engine/test_pipeline_api.cpp
+test_engine_test_pipeline_api_LDADD = $(ENGINE_LIBS)
+test_engine_test_pipeline_api_LDFLAGS = $(MOTOR_LINK_OPTS)
+EXTRA_test_engine_test_pipeline_api_DEPENDENCIES = lib/libpipeline_engine.so
 
-test_engine_test_pipeline_api_LDADD = \
-    lib/libpipeline_engine.so
+# Prueba del adaptador (Alumno 3) contra el motor real
+check_PROGRAMS += test/worker/test_engine_adapter
 
-endif
+test_worker_test_engine_adapter_SOURCES = \
+    test/worker/test_engine_adapter.cpp \
+    src/worker/EngineAdapter.cpp
+test_worker_test_engine_adapter_LDADD = $(ENGINE_LIBS)
+test_worker_test_engine_adapter_LDFLAGS = $(MOTOR_LINK_OPTS)
+EXTRA_test_worker_test_engine_adapter_DEPENDENCIES = lib/libpipeline_engine.so
+
+
+# ==========================================
+# ALUMNO 5: PRUEBAS TELEMETRIA
+# ==========================================
+
+check_PROGRAMS += \
+    test/telemetry/test_cluster_bitacora \
+    test/telemetry/test_telemetry_mpi
+
+test_telemetry_test_cluster_bitacora_SOURCES = \
+    test/telemetry/test_cluster_bitacora.cpp \
+    test/telemetry/Verificar.hpp
+test_telemetry_test_cluster_bitacora_LDADD = libtelemetry.a
+
+test_telemetry_test_telemetry_mpi_SOURCES = \
+    test/telemetry/test_telemetry_mpi.cpp \
+    test/telemetry/Verificar.hpp
+test_telemetry_test_telemetry_mpi_LDADD = libtelemetry.a libmpitransport.a
+
+
+# ==========================================
+# PROGRAMA PRINCIPAL: render_cluster
+# ==========================================
+#   mpirun -np 4 --hostfile hostfile ./render_cluster test/escenario_global.work
+
+bin_PROGRAMS = render_cluster
+
+render_cluster_SOURCES = \
+    src/main.cpp \
+    src/worker/EngineAdapter.cpp
+
+# El orden importa: primero quien usa, después quien es usado.
+render_cluster_LDADD = \
+    libmaster.a \
+    libworker.a \
+    libtelemetry.a \
+    libmpitransport.a \
+    $(ENGINE_LIBS)
+render_cluster_LDFLAGS = $(MOTOR_LINK_OPTS)
+EXTRA_render_cluster_DEPENDENCIES = lib/libpipeline_engine.so
 
 
 # ==========================================
@@ -171,11 +269,10 @@ TESTS = \
     test/run_tests.sh \
     test/worker/run_worker_tests.sh \
     test/engine/run_bounded_buffer_tests.sh \
-    test/engine/run_solver_omp_tests.sh
-
-if HAVE_CUDA_COMPILER
-TESTS += test/engine/test_pipeline_api
-endif
+    test/engine/run_solver_omp_tests.sh \
+    test/engine/test_pipeline_api \
+    test/worker/test_engine_adapter \
+    test/telemetry/run_telemetry_tests.sh
 
 AM_TESTS_ENVIRONMENT = \
     MPIRUN='$(MPIRUN)'; \
@@ -185,7 +282,9 @@ AM_TESTS_ENVIRONMENT = \
 if TSAN
 AM_TESTS_ENVIRONMENT += \
     TSAN=1; \
-    export TSAN;
+    TSAN_OPTIONS='suppressions=$(abs_top_srcdir)/test/tsan.supp'; \
+    PMIX_MCA_gds=hash; \
+    export TSAN TSAN_OPTIONS PMIX_MCA_gds;
 endif
 
 
@@ -201,15 +300,15 @@ EXTRA_DIST = \
     test/tsan.supp \
     test/worker/run_worker_tests.sh \
     test/worker/probar_con_motor.sh \
-    src/worker/EngineAdapter.cpp \
-    test/worker/test_engine_adapter.cpp \
-    Makefile.engine \
+    test/escenario_global.work \
+    test/telemetry/run_telemetry_tests.sh \
     include/pipeline_api.h \
     include/engine/BoundedBuffer.hpp \
     include/engine/MotorMallaCUDA.hpp \
     include/engine/SolverFisicaOMP.hpp \
     src/engine/pipeline_api.cpp \
     src/engine/MotorMallaCUDA.cu \
+    src/engine/MotorMallaCPU.cpp \
     src/engine/SolverFisicaOMP.cpp \
     test/engine/test_bounded_buffer.cpp \
     test/engine/run_bounded_buffer_tests.sh \
