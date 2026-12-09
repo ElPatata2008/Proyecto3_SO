@@ -1,11 +1,16 @@
+
 CXX = g++
 NVCC = nvcc
 
-CXXFLAGS = -std=c++20 -O2 -fPIC -fopenmp -pthread -Iinclude
-NVCCFLAGS = -std=c++20 -O2 -Xcompiler -fPIC -Iinclude
+CXXFLAGS = -std=c++20 -O2 -Wall -Wextra -Wpedantic \
+           -fPIC -fopenmp -pthread -Iinclude
+
+NVCCFLAGS = -std=c++20 -O2 -Xcompiler=-fPIC -Iinclude
 
 BUILD = build/engine
-LIB = lib/libpipeline_engine.so
+LIBDIR = lib
+
+LIB = $(LIBDIR)/libpipeline_engine.so
 
 OBJETOS = $(BUILD)/pipeline_api.o \
           $(BUILD)/SolverFisicaOMP.o \
@@ -26,13 +31,28 @@ $(BUILD)/MotorMallaCUDA.o: src/engine/MotorMallaCUDA.cu | $(BUILD)
 	$(NVCC) $(NVCCFLAGS) -c $< -o $@
 
 $(LIB): $(OBJETOS)
-	mkdir -p lib
+	mkdir -p $(LIBDIR)
 	$(NVCC) -shared $(OBJETOS) \
-	-Xcompiler -fopenmp \
-	-Xcompiler -pthread \
-	-o $(LIB)
+	    -Xcompiler=-fopenmp \
+	    -Xcompiler=-pthread \
+	    -lgomp \
+	    -o $@
+
+$(BUILD)/test_pipeline_api: test/engine/test_pipeline_api.cpp $(LIB)
+	$(CXX) $(CXXFLAGS) $< \
+	    -L$(LIBDIR) \
+	    -Wl,-rpath,'$$ORIGIN/../../$(LIBDIR)' \
+	    -lpipeline_engine \
+	    -o $@
+
+test: $(BUILD)/test_pipeline_api
+	./test/engine/run_bounded_buffer_tests.sh
+	./test/engine/run_solver_omp_tests.sh
+	LD_LIBRARY_PATH="$(CURDIR)/$(LIBDIR):$${LD_LIBRARY_PATH:-}" \
+	    $(BUILD)/test_pipeline_api
 
 clean:
-	rm -rf build lib/libpipeline_engine.so
+	rm -rf $(BUILD)
+	rm -f $(LIB)
 
-.PHONY: all clean
+.PHONY: all test clean

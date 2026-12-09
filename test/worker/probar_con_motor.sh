@@ -1,18 +1,33 @@
-#!/bin/sh
+
+#!/bin/bash
 
 set -e
 
-MOTOR=$(cd "$1" && pwd)
+# Obtener carpeta del proyecto
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+
+# Carpeta del motor
+MOTOR="${1:-$ROOT}"
+MOTOR="$(cd "$MOTOR" && pwd)"
 
 NP=${NP:-4}
 
+# Entrar al proyecto
+cd "$ROOT"
+
+mkdir -p test/worker/con_motor
+
 OUT=test/worker/con_motor
 
-mkdir -p "$OUT"
+# Comprobar biblioteca
+if [ ! -f "$MOTOR/lib/libpipeline_engine.so" ]; then
+    echo "No existe libpipeline_engine.so"
+    exit 1
+fi
 
+# Opciones de compilacion
 BANDERAS="-std=c++20 -Wall -Wextra -pthread \
 -Iinclude \
--I$MOTOR/include \
 -Itest/worker \
 -DOMPI_SKIP_MPICXX \
 -DMPICH_SKIP_MPICXX \
@@ -21,52 +36,45 @@ BANDERAS="-std=c++20 -Wall -Wextra -pthread \
 LIB="-L$MOTOR/lib -Wl,-rpath,$MOTOR/lib -lpipeline_engine"
 
 
-# Compilar adaptador
+# Compilar prueba del adaptador
 mpicxx $BANDERAS \
-test/worker/test_engine_adapter.cpp \
-src/worker/EngineAdapter.cpp \
-$LIB \
--o $OUT/test_engine_adapter
+    test/worker/test_engine_adapter.cpp \
+    src/worker/EngineAdapter.cpp \
+    $LIB \
+    -o $OUT/test_engine_adapter
 
 
 # Compilar trabajador
 mpicxx $BANDERAS \
--DCON_MOTOR_REAL \
-test/worker/test_worker_mpi.cpp \
-src/worker/EngineAdapter.cpp \
-libworker.a \
-libmpitransport.a \
-$LIB \
--o $OUT/test_worker_mpi
+    -DCON_MOTOR_REAL \
+    test/worker/test_worker_mpi.cpp \
+    src/worker/EngineAdapter.cpp \
+    libworker.a \
+    libmpitransport.a \
+    $LIB \
+    -o $OUT/test_worker_mpi
 
 
-# Configuracion WSL2
+# Configuracion para WSL2
 if [ -d /usr/lib/wsl/lib ]; then
-
-    driver=$(ls -t /usr/lib/wsl/drivers/*/libcuda.so.1.1 2>/dev/null | head -n 1)
 
     rutas="/usr/lib/wsl/lib"
 
-    [ -n "$driver" ] && rutas="$rutas:$(dirname "$driver")"
-
-    export LD_LIBRARY_PATH="$rutas${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export LD_LIBRARY_PATH="$rutas:${LD_LIBRARY_PATH:-}"
 
 fi
 
+# Ejecutar pruebas
+export LD_LIBRARY_PATH="$MOTOR/lib:${LD_LIBRARY_PATH:-}"
 
 export PMIX_MCA_gds=hash
 
-PASAR="-x PMIX_MCA_gds"
+echo "=== PRUEBA DEL ADAPTADOR ==="
 
-[ -n "$LD_LIBRARY_PATH" ] && PASAR="$PASAR -x LD_LIBRARY_PATH"
-
-
-# Ejecutar adaptador
 $OUT/test_engine_adapter
 
+echo "=== PRUEBA DEL TRABAJADOR MPI ==="
 
-# Ejecutar trabajador
-mpirun --oversubscribe $PASAR -np $NP $OUT/test_worker_mpi
+mpirun --oversubscribe -np "$NP" "$OUT/test_worker_mpi"
 
-
-echo "== Integracion con motor heterogeneo completada =="
+echo "=== INTEGRACION COMPLETADA ==="

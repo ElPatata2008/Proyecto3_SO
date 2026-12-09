@@ -1,3 +1,4 @@
+
 #pragma once
 
 #include <stddef.h>
@@ -35,11 +36,12 @@ int pipeline_start(
     int gammaThreads
 );
 
-int pipeline_wait_and_destroy();
+int pipeline_wait_and_destroy(void);
 
 int pipeline_get_metrics(pipeline_metrics_t* salida);
 
-const char* pipeline_last_error();
+const char* pipeline_last_error(void);
+
 
 #ifdef __cplusplus
 }

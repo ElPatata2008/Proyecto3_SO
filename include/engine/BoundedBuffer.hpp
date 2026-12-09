@@ -1,12 +1,20 @@
 #pragma once
 
-#include <queue>
-#include <mutex>
 #include <condition_variable>
+#include <cstddef>
+#include <mutex>
 #include <optional>
+#include <queue>
 #include <stdexcept>
+#include <utility>
 
 namespace pipeline::engine {
+
+enum class BufferState {
+    OPEN,
+    CLOSED,
+    ABORTED
+};
 
 template <typename T>
 class BoundedBuffer {
@@ -14,80 +22,136 @@ class BoundedBuffer {
 private:
 
     std::queue<T> cola;
-    std::mutex mutex;
-    std::condition_variable puede_insertar;
-    std::condition_variable puede_extraer;
-    size_t capacidad;
-    bool cerrado = false;
-    bool abortado = false;
+
+    const std::size_t capacidad;
+
+    mutable std::mutex mutex;
+
+    std::condition_variable puedeInsertar;
+    std::condition_variable puedeExtraer;
+
+    BufferState estado = BufferState::OPEN;
 
 public:
 
-    BoundedBuffer(size_t capacidad) {
+    explicit BoundedBuffer(std::size_t capacidad)
+        : capacidad(capacidad) {
 
         if (capacidad == 0) {
-            throw std::invalid_argument("Capacidad invalida");
+            throw std::invalid_argument(
+                "La capacidad debe ser mayor que cero"
+            );
         }
-        this->capacidad = capacidad;
     }
+
+    BoundedBuffer(const BoundedBuffer&) = delete;
+
+    BoundedBuffer& operator=(const BoundedBuffer&) = delete;
 
     bool push(T elemento) {
 
         std::unique_lock<std::mutex> lock(mutex);
-        puede_insertar.wait(lock, [this]() {
-            return cola.size() < capacidad
-                   || cerrado || abortado;
+
+        puedeInsertar.wait(lock, [this]() {
+            return cola.size() < capacidad ||
+                   estado != BufferState::OPEN;
         });
-        if (cerrado || abortado) {
+
+        if (estado != BufferState::OPEN) {
             return false;
         }
+
         cola.push(std::move(elemento));
-        puede_extraer.notify_one();
+
+        lock.unlock();
+
+        puedeExtraer.notify_one();
+
         return true;
     }
 
     std::optional<T> pop() {
+
         std::unique_lock<std::mutex> lock(mutex);
-        puede_extraer.wait(lock, [this]() {
-            return !cola.empty() || cerrado || abortado;
+
+        puedeExtraer.wait(lock, [this]() {
+            return !cola.empty() ||
+                   estado != BufferState::OPEN;
         });
-        if (abortado || cola.empty()) {
+
+        if (estado == BufferState::ABORTED) {
             return std::nullopt;
         }
+
+        if (cola.empty()) {
+            return std::nullopt;
+        }
+
         T elemento = std::move(cola.front());
+
         cola.pop();
-        puede_insertar.notify_one();
+
+        lock.unlock();
+
+        puedeInsertar.notify_one();
+
         return elemento;
     }
 
-    void close() {
-        std::lock_guard<std::mutex> lock(mutex);
-        cerrado = true;
-        puede_insertar.notify_all();
-        puede_extraer.notify_all();
-    }
-    void abort() {
-        std::lock_guard<std::mutex> lock(mutex);
-        abortado = true;
-        while (!cola.empty()) {
-            cola.pop();
+    void close() noexcept {
+
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+
+            if (estado == BufferState::OPEN) {
+                estado = BufferState::CLOSED;
+            }
         }
-        puede_insertar.notify_all();
-        puede_extraer.notify_all();
+
+        puedeInsertar.notify_all();
+        puedeExtraer.notify_all();
     }
 
-    size_t size() {
+    void abort() noexcept {
+
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+
+            estado = BufferState::ABORTED;
+
+            std::queue<T> vacia;
+
+            cola.swap(vacia);
+        }
+
+        puedeInsertar.notify_all();
+        puedeExtraer.notify_all();
+    }
+
+    std::size_t size() const {
+
         std::lock_guard<std::mutex> lock(mutex);
+
         return cola.size();
     }
 
-    size_t capacity() {
+    std::size_t capacity() const noexcept {
+
         return capacidad;
     }
 
-    bool empty() {
+    bool empty() const {
+
         std::lock_guard<std::mutex> lock(mutex);
+
         return cola.empty();
+    }
+
+    BufferState state() const {
+
+        std::lock_guard<std::mutex> lock(mutex);
+
+        return estado;
     }
 
 };

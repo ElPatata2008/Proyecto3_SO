@@ -1,85 +1,83 @@
 
-#include "engine/BoundedBuffer.hpp"
+#include "pipeline_api.h"
 
-#include <iostream>
 #include <cassert>
-#include <thread>
-#include <optional>
-
-using namespace pipeline::engine;
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
 
 int main() {
 
-    std::cout << "Pruebas BoundedBuffer\n";
+    assert(pipeline_init(4) == PIPELINE_OK);
 
-    {
-        BoundedBuffer<int> buffer(3);
+    assert(pipeline_set_dispatch_time(0) == PIPELINE_OK);
 
-        assert(buffer.push(10));
-        assert(buffer.push(20));
+    const char* tsan = std::getenv("TSAN");
 
-        assert(buffer.pop() == 10);
-        assert(buffer.pop() == 20);
+    bool usarTSAN = tsan != nullptr &&
+                    tsan[0] != '\0' &&
+                    tsan[0] != '0';
 
-        std::cout << "Prueba 1: FIFO correcta\n";
-    }
+    int hilosBeta = usarTSAN ? 1 : 2;
 
-    {
-        BoundedBuffer<int> buffer(2);
+    int paquetesBeta = usarTSAN ? 6 : 3;
 
-        assert(buffer.push(10));
-        assert(buffer.push(20));
+    assert(
+        pipeline_start(
+            1, 2,
+            hilosBeta, paquetesBeta,
+            2
+        ) == PIPELINE_OK
+    );
 
-        assert(buffer.size() == 2);
+    int procesados = pipeline_wait_and_destroy();
 
-        std::cout << "Prueba 2: Capacidad correcta\n";
-    }
+    assert(procesados == 8);
 
-    {
-        BoundedBuffer<int> buffer(2);
+    pipeline_metrics_t metricas{};
 
-        buffer.push(10);
-        buffer.close();
+    assert(pipeline_get_metrics(&metricas) == PIPELINE_OK);
 
-        assert(buffer.pop() == 10);
-        assert(!buffer.pop().has_value());
+    assert(metricas.paquetes == 8);
 
-        assert(!buffer.push(20));
+    assert(std::isfinite(metricas.norma_malla));
 
-        std::cout << "Prueba 3: Cierre correcto\n";
-    }
+    assert(std::isfinite(metricas.energia_cinetica));
 
-    {
-        BoundedBuffer<int> buffer(2);
+    assert(metricas.norma_malla > 0.0);
 
-        buffer.push(10);
-        buffer.abort();
+    assert(metricas.energia_cinetica > 0.0);
 
-        assert(buffer.empty());
-        assert(!buffer.pop().has_value());
-        assert(!buffer.push(20));
+    std::cout << "Paquetes: "
+              << metricas.paquetes << '\n';
 
-        std::cout << "Prueba 4: Aborto correcto\n";
-    }
-    {
-        BoundedBuffer<int> buffer(1);
+    std::cout << "Norma geometrica: "
+              << metricas.norma_malla << '\n';
 
-        std::thread productor([&]() {
-            buffer.push(100);
-        });
+    std::cout << "Energia cinetica: "
+              << metricas.energia_cinetica << '\n';
 
-        std::thread consumidor([&]() {
-            auto elemento = buffer.pop();
-            assert(elemento == 100);
-        });
+    assert(pipeline_init(2) == PIPELINE_OK);
 
-        productor.join();
-        consumidor.join();
+    assert(pipeline_set_dispatch_time(0) == PIPELINE_OK);
 
-        std::cout << "Prueba 5: Concurrencia correcta\n";
-    }
+    assert(pipeline_start(0, 0, 0, 0, 1) == PIPELINE_OK);
 
-    std::cout << "\nTodas las pruebas finalizaron.\n";
+    assert(pipeline_wait_and_destroy() == 0);
+
+    assert(pipeline_get_metrics(&metricas) == PIPELINE_OK);
+
+    assert(metricas.paquetes == 0);
+
+    assert(metricas.norma_malla == 0.0);
+
+    assert(metricas.energia_cinetica == 0.0);
+
+    assert(
+        pipeline_get_metrics(nullptr) == PIPELINE_ERR_PARAM
+    );
+
+    std::cout << "\nPruebas de pipeline_api completadas.\n";
 
     return 0;
 }

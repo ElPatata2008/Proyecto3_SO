@@ -1,3 +1,4 @@
+
 #pragma once
 
 #include <vector>
@@ -20,12 +21,18 @@ class SolverFisicaOMP {
 private:
 
     double energiaAcumulada = 0.0;
+
     mutable std::mutex mutex;
 
 public:
 
-    double procesar(const std::vector<Particula>& particulas);
+    double procesar(
+        const std::vector<Particula>& particulas,
+        int numHilos
+    );
+
     double obtenerEnergiaAcumulada() const;
+
     void reiniciar();
 
 };

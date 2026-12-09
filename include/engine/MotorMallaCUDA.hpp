@@ -1,7 +1,8 @@
+
 #pragma once
 
-#include <vector>
 #include <mutex>
+#include <vector>
 
 namespace pipeline::engine {
 
@@ -16,11 +17,16 @@ class MotorMallaCUDA {
 private:
 
     double normaAcumulada = 0.0;
-    mutable std::mutex mutex;
+
+    std::mutex mutex;
 
 public:
 
-    double procesar(const std::vector<Punto3D>& puntos);
+    double procesar(
+        const std::vector<Punto3D>& puntos,
+        int hilosPorBloque = 256
+    );
+
     double obtenerNormaAcumulada() const;
     void reiniciar();
 

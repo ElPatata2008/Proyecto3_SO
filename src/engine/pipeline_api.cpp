@@ -1,33 +1,42 @@
+
 #include "pipeline_api.h"
 
 #include "engine/BoundedBuffer.hpp"
 #include "engine/MotorMallaCUDA.hpp"
 #include "engine/SolverFisicaOMP.hpp"
 
-#include <omp.h>
-
 #include <atomic>
-#include <thread>
-#include <vector>
+#include <chrono>
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <mutex>
-#include <chrono>
 #include <string>
-#include <exception>
+#include <thread>
+#include <vector>
+#include <utility>
 
 using namespace pipeline::engine;
 
-struct Paquete {
+namespace {
 
-    int id;
+struct PaqueteMalla {
 
-    bool esMalla;
+    std::vector<Punto3D> puntos;
+
+};
+
+struct PaqueteFisica {
+
+    std::vector<Particula> particulas;
 
 };
 
 struct Motor {
 
-    std::unique_ptr<BoundedBuffer<Paquete>> cola;
+    std::unique_ptr<BoundedBuffer<PaqueteMalla>> colaMalla;
+
+    std::unique_ptr<BoundedBuffer<PaqueteFisica>> colaFisica;
 
     MotorMallaCUDA malla;
 
@@ -35,95 +44,299 @@ struct Motor {
 
     std::vector<std::jthread> productores;
 
-    std::jthread consumidor;
+    std::jthread consumidorCUDA;
 
-    std::atomic<int> siguiente{0};
+    std::jthread consumidorOpenMP;
 
-    std::atomic<int> procesados{0};
+    std::atomic<std::uint64_t> siguienteMalla{0};
+
+    std::atomic<std::uint64_t> siguienteFisica{0};
+
+    std::atomic<int> paquetesProcesados{0};
 
     std::atomic<bool> fallo{false};
 
-    int tiempoDespacho = 0;
+    int hilosCUDA = 0;
 
-    int betaThreads = 1;
+    int hilosOpenMP = 0;
+
+    int tiempoDespacho = 0;
 
     bool iniciado = false;
 
 };
 
-static std::unique_ptr<Motor> motor;
+std::unique_ptr<Motor> motor;
 
-static pipeline_metrics_t metricas{};
+pipeline_metrics_t metricas{};
 
-static std::string ultimoError;
+std::string ultimoError;
 
-static std::mutex mutexAPI;
+std::mutex mutexAPI;
 
-static std::mutex mutexError;
+std::mutex mutexError;
 
-static std::mutex mutexMetricas;
+std::mutex mutexMetricas;
 
-static void guardarError(const std::string& error) {
+void guardarError(const std::string& mensaje) {
 
     std::lock_guard<std::mutex> lock(mutexError);
 
-    ultimoError = error;
+    ultimoError = mensaje;
 }
 
-static std::vector<Punto3D> crearPuntos(int id) {
+std::vector<Punto3D> crearPuntos(std::uint64_t id) {
 
-    float valor = static_cast<float>(id + 1);
+    std::vector<Punto3D> puntos;
 
-    return {
-        {valor, 0.0f, 0.0f},
-        {0.0f, valor, 0.0f},
-        {0.0f, 0.0f, valor}
-    };
+    for (int i = 0; i < 128; i++) {
+
+        float x = static_cast<float>(id + 1) * (1.0f + i * 0.01f);
+
+        float y = static_cast<float>((id + i * 3) % 17) * 0.125f;
+
+        float z = static_cast<float>((id * 2 + i) % 23) * 0.0625f;
+
+        puntos.push_back({x, y, z});
+    }
+
+    return puntos;
 }
 
-static std::vector<Particula> crearParticulas(int id) {
+std::vector<Particula> crearParticulas(std::uint64_t id) {
 
-    double velocidad = static_cast<double>(id + 1);
+    std::vector<Particula> particulas;
 
-    return {
-        {1.0, velocidad, 0.5, 0.25}
-    };
+    for (int i = 0; i < 256; i++) {
+
+        std::uint64_t indice = id + i;
+
+        double masa = 0.5 + (indice % 10) * 0.1;
+
+        double vx = 0.01 * ((id % 7) + 1 + (i % 13));
+
+        double vy = 0.02 * ((i % 9) - 4);
+
+        double vz = 0.015 * ((indice % 11) - 5);
+
+        particulas.push_back({masa, vx, vy, vz});
+    }
+
+    return particulas;
 }
 
-extern "C"
-int pipeline_init(size_t capacidad) {
+void marcarFallo(Motor* m, const std::string& mensaje) {
+
+    guardarError(mensaje);
+
+    m->fallo.store(true);
+
+    m->colaMalla->abort();
+
+    m->colaFisica->abort();
+}
+
+
+void consumirMallas(Motor* m) {
+
+    try {
+
+        while (true) {
+
+            auto paquete = m->colaMalla->pop();
+
+            if (!paquete.has_value()) {
+                break;
+            }
+
+            m->malla.procesar(
+                paquete->puntos,
+                m->hilosCUDA
+            );
+
+            m->paquetesProcesados.fetch_add(1);
+        }
+
+    }
+    catch (const std::exception& e) {
+
+        marcarFallo(
+            m,
+            std::string("Error CUDA: ") + e.what()
+        );
+
+    }
+    catch (...) {
+
+        marcarFallo(m, "Error desconocido en CUDA");
+
+    }
+}
+
+void consumirFisica(Motor* m) {
+
+    try {
+
+        while (true) {
+
+            auto paquete = m->colaFisica->pop();
+
+            if (!paquete.has_value()) {
+                break;
+            }
+
+            m->fisica.procesar(
+                paquete->particulas,
+                m->hilosOpenMP
+            );
+
+            m->paquetesProcesados.fetch_add(1);
+        }
+
+    }
+    catch (const std::exception& e) {
+
+        marcarFallo(
+            m,
+            std::string("Error OpenMP: ") + e.what()
+        );
+
+    }
+    catch (...) {
+
+        marcarFallo(m, "Error desconocido en OpenMP");
+
+    }
+}
+
+void producirPaquetes(
+    Motor* m,
+    std::uint64_t totalMallas,
+    std::uint64_t totalFisica
+) {
+
+    try {
+
+        while (!m->fallo.load()) {
+
+            bool produjo = false;
+
+            std::uint64_t idMalla =
+                m->siguienteMalla.fetch_add(1);
+
+            if (idMalla < totalMallas) {
+
+                PaqueteMalla paquete;
+
+                paquete.puntos = crearPuntos(idMalla);
+
+                if (!m->colaMalla->push(std::move(paquete))) {
+                    break;
+                }
+
+                produjo = true;
+            }
+
+            std::uint64_t idFisica =
+                m->siguienteFisica.fetch_add(1);
+
+            if (idFisica < totalFisica) {
+
+                PaqueteFisica paquete;
+
+                paquete.particulas = crearParticulas(idFisica);
+
+                if (!m->colaFisica->push(std::move(paquete))) {
+                    break;
+                }
+
+                produjo = true;
+            }
+
+            if (!produjo) {
+                break;
+            }
+
+            if (m->tiempoDespacho > 0) {
+
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds(m->tiempoDespacho)
+                );
+            }
+        }
+
+    }
+    catch (const std::exception& e) {
+
+        marcarFallo(
+            m,
+            std::string("Error en productor Gamma: ") + e.what()
+        );
+
+    }
+    catch (...) {
+
+        marcarFallo(m, "Error desconocido en productor Gamma");
+
+    }
+}
+
+void guardarMetricas(const Motor& m) {
+
+    std::lock_guard<std::mutex> lock(mutexMetricas);
+
+    metricas.paquetes = m.paquetesProcesados.load();
+
+    metricas.norma_malla =
+        m.malla.obtenerNormaAcumulada();
+
+    metricas.energia_cinetica =
+        m.fisica.obtenerEnergiaAcumulada();
+}
+
+}
+
+extern "C" int pipeline_init(size_t capacidad) {
 
     std::lock_guard<std::mutex> lock(mutexAPI);
 
     if (capacidad == 0) {
+
         guardarError("Capacidad invalida");
+
         return PIPELINE_ERR_PARAM;
     }
 
     if (motor != nullptr) {
+
         guardarError("El motor ya esta inicializado");
+
         return PIPELINE_ERR_STATE;
     }
 
     try {
 
-        motor = std::make_unique<Motor>();
+        auto nuevo = std::make_unique<Motor>();
 
-        motor->cola =
-            std::make_unique<BoundedBuffer<Paquete>>(capacidad);
+        nuevo->colaMalla =
+            std::make_unique<BoundedBuffer<PaqueteMalla>>(capacidad);
+
+        nuevo->colaFisica =
+            std::make_unique<BoundedBuffer<PaqueteFisica>>(capacidad);
+
+        motor = std::move(nuevo);
 
         {
-            std::lock_guard<std::mutex> m(mutexMetricas);
+            std::lock_guard<std::mutex> metricLock(mutexMetricas);
+
             metricas = {};
         }
 
         guardarError("");
 
         return PIPELINE_OK;
-
-    } catch (const std::exception& e) {
-
-        motor.reset();
+    }
+    catch (const std::exception& e) {
 
         guardarError(e.what());
 
@@ -131,28 +344,32 @@ int pipeline_init(size_t capacidad) {
     }
 }
 
-extern "C"
-int pipeline_set_dispatch_time(int milisegundos) {
+extern "C" int pipeline_set_dispatch_time(int milisegundos) {
 
     std::lock_guard<std::mutex> lock(mutexAPI);
 
     if (motor == nullptr || motor->iniciado) {
+
         guardarError("Motor no disponible");
+
         return PIPELINE_ERR_STATE;
     }
 
     if (milisegundos < 0) {
+
         guardarError("Tiempo de despacho invalido");
+
         return PIPELINE_ERR_PARAM;
     }
 
     motor->tiempoDespacho = milisegundos;
 
+    guardarError("");
+
     return PIPELINE_OK;
 }
 
-extern "C"
-int pipeline_start(
+extern "C" int pipeline_start(
     int alfaThreads,
     int alfaPacketsPerChunk,
     int betaThreads,
@@ -163,157 +380,114 @@ int pipeline_start(
     std::lock_guard<std::mutex> lock(mutexAPI);
 
     if (motor == nullptr || motor->iniciado) {
+
         guardarError("Motor no inicializado");
+
         return PIPELINE_ERR_STATE;
     }
 
     if (alfaThreads < 0 ||
-        betaThreads < 0 ||
-        gammaThreads <= 0 ||
+        alfaThreads > 1024 ||
         alfaPacketsPerChunk < 0 ||
-        betaPacketsPerChunk < 0) {
+        betaThreads < 0 ||
+        betaPacketsPerChunk < 0 ||
+        gammaThreads <= 0) {
 
         guardarError("Parametros invalidos");
 
         return PIPELINE_ERR_PARAM;
     }
 
-    long long totalAlfa =
-        static_cast<long long>(alfaThreads) * alfaPacketsPerChunk;
+    if ((alfaThreads == 0 && alfaPacketsPerChunk > 0) ||
+        (betaThreads == 0 && betaPacketsPerChunk > 0)) {
 
-    long long totalBeta =
-        static_cast<long long>(betaThreads) * betaPacketsPerChunk;
+        guardarError("No hay hilos para procesar los paquetes");
 
-    long long total = totalAlfa + totalBeta;
+        return PIPELINE_ERR_PARAM;
+    }
 
-    if (total > 2147483647LL) {
+    std::uint64_t totalMallas =
+        static_cast<std::uint64_t>(alfaThreads) *
+        static_cast<std::uint64_t>(alfaPacketsPerChunk);
+
+    std::uint64_t totalFisica =
+        static_cast<std::uint64_t>(betaThreads) *
+        static_cast<std::uint64_t>(betaPacketsPerChunk);
+
+    if (totalMallas + totalFisica >
+        static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+
         guardarError("Demasiados paquetes");
+
         return PIPELINE_ERR_PARAM;
     }
 
     Motor* m = motor.get();
 
-    m->betaThreads = betaThreads > 0 ? betaThreads : 1;
+    m->hilosCUDA = alfaThreads;
+
+    m->hilosOpenMP = betaThreads;
 
     m->iniciado = true;
 
+    guardarError("");
+
     try {
-        m->consumidor = std::jthread([m]() {
 
-            try {
+        if (totalMallas > 0) {
 
-                omp_set_num_threads(m->betaThreads);
+            m->consumidorCUDA = std::jthread([m]() {
+                consumirMallas(m);
+            });
+        }
 
-                while (true) {
+        if (totalFisica > 0) {
 
-                    auto paquete = m->cola->pop();
+            m->consumidorOpenMP = std::jthread([m]() {
+                consumirFisica(m);
+            });
+        }
 
-                    if (!paquete.has_value()) {
-                        break;
-                    }
-
-                    if (paquete->esMalla) {
-
-                        auto puntos = crearPuntos(paquete->id);
-
-                        m->malla.procesar(puntos);
-
-                    } else {
-
-                        auto particulas =
-                            crearParticulas(paquete->id);
-
-                        m->fisica.procesar(particulas);
-                    }
-
-                    m->procesados++;
-                }
-
-            } catch (const std::exception& e) {
-
-                guardarError(e.what());
-
-                m->fallo = true;
-
-                m->cola->abort();
-            }
-        });
         for (int i = 0; i < gammaThreads; i++) {
 
-            m->productores.emplace_back([m, total, totalAlfa]() {
+            m->productores.emplace_back(
+                [m, totalMallas, totalFisica]() {
 
-                try {
+                    producirPaquetes(
+                        m,
+                        totalMallas,
+                        totalFisica
+                    );
 
-                    while (true) {
-
-                        int id = m->siguiente.fetch_add(1);
-
-                        if (id >= total) {
-                            break;
-                        }
-
-                        Paquete paquete;
-
-                        paquete.id = id;
-
-                        paquete.esMalla = id < totalAlfa;
-
-                        if (!m->cola->push(paquete)) {
-                            break;
-                        }
-
-                        if (m->tiempoDespacho > 0) {
-
-                            std::this_thread::sleep_for(
-                                std::chrono::milliseconds(
-                                    m->tiempoDespacho
-                                )
-                            );
-                        }
-                    }
-
-                } catch (const std::exception& e) {
-
-                    guardarError(e.what());
-
-                    m->fallo = true;
-
-                    m->cola->abort();
                 }
-            });
+            );
         }
 
         return PIPELINE_OK;
 
-    } catch (const std::exception& e) {
+    }
+    catch (const std::exception& e) {
 
-        guardarError(e.what());
+        marcarFallo(m, e.what());
 
-        m->fallo = true;
+        return PIPELINE_ERR_RUNTIME;
+    }
+    catch (...) {
 
-        m->cola->abort();
-
-        for (auto& hilo : m->productores) {
-            if (hilo.joinable()) {
-                hilo.join();
-            }
-        }
-
-        if (m->consumidor.joinable()) {
-            m->consumidor.join();
-        }
+        marcarFallo(m, "Error al iniciar los hilos");
 
         return PIPELINE_ERR_RUNTIME;
     }
 }
 
-extern "C"
-int pipeline_wait_and_destroy() {
+extern "C" int pipeline_wait_and_destroy(void) {
 
     std::lock_guard<std::mutex> lock(mutexAPI);
 
     if (motor == nullptr) {
-        guardarError("Motor no inicializado");
+
+        guardarError("No existe un motor");
+
         return PIPELINE_ERR_STATE;
     }
 
@@ -335,46 +509,53 @@ int pipeline_wait_and_destroy() {
         }
     }
 
-    if (m->fallo) {
-        m->cola->abort();
+    if (m->fallo.load()) {
+
+        m->colaMalla->abort();
+
+        m->colaFisica->abort();
+
     } else {
-        m->cola->close();
+
+        m->colaMalla->close();
+
+        m->colaFisica->close();
     }
 
-    if (m->consumidor.joinable()) {
-        m->consumidor.join();
+    if (m->consumidorCUDA.joinable()) {
+        m->consumidorCUDA.join();
     }
 
-    {
-        std::lock_guard<std::mutex> lockMetricas(mutexMetricas);
-
-        metricas.paquetes = m->procesados.load();
-
-        metricas.norma_malla =
-            m->malla.obtenerNormaAcumulada();
-
-        metricas.energia_cinetica =
-            m->fisica.obtenerEnergiaAcumulada();
+    if (m->consumidorOpenMP.joinable()) {
+        m->consumidorOpenMP.join();
     }
 
-    int resultado = m->procesados.load();
+    guardarMetricas(*m);
 
-    bool fallo = m->fallo.load();
+    int procesados = m->paquetesProcesados.load();
+
+    bool huboFallo = m->fallo.load();
 
     motor.reset();
 
-    if (fallo) {
+    if (huboFallo) {
+
         return PIPELINE_ERR_RUNTIME;
     }
 
-    return resultado;
+    guardarError("");
+
+    return procesados;
 }
 
-extern "C"
-int pipeline_get_metrics(pipeline_metrics_t* salida) {
+extern "C" int pipeline_get_metrics(
+    pipeline_metrics_t* salida
+) {
 
     if (salida == nullptr) {
+
         guardarError("Puntero de metricas invalido");
+
         return PIPELINE_ERR_PARAM;
     }
 
@@ -385,8 +566,13 @@ int pipeline_get_metrics(pipeline_metrics_t* salida) {
     return PIPELINE_OK;
 }
 
-extern "C"
-const char* pipeline_last_error() {
+extern "C" const char* pipeline_last_error(void) {
 
-    return ultimoError.c_str();
+    thread_local std::string copia;
+
+    std::lock_guard<std::mutex> lock(mutexError);
+
+    copia = ultimoError;
+
+    return copia.c_str();
 }
