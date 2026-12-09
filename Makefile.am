@@ -49,6 +49,18 @@ libworker_a_SOURCES = \
     include/worker/ProcesadorChunks.hpp \
     include/worker/EngineAdapter.hpp
 
+# ==========================================
+# ALUMNO 5: TELEMETRIA Y REDUCCION GLOBAL
+# ==========================================
+
+noinst_LIBRARIES += libtelemetry.a
+
+libtelemetry_a_SOURCES = \
+    src/telemetry/ClusterBitacora.cpp \
+    src/telemetry/TelemetryAggregator.cpp \
+    include/telemetry/ClusterBitacora.hpp \
+    include/telemetry/TelemetryAggregator.hpp
+
 
 # ==========================================
 # ALUMNO 1: PRUEBAS MPI
@@ -83,6 +95,30 @@ test_worker_test_worker_mpi_SOURCES = \
 
 test_worker_test_worker_mpi_LDADD = \
     libworker.a libmpitransport.a
+
+
+
+# ==========================================
+# ALUMNO 5: PRUEBAS TELEMETRIA
+# ==========================================
+
+check_PROGRAMS += \
+    test/telemetry/test_cluster_bitacora \
+    test/telemetry/test_telemetry_mpi
+
+test_telemetry_test_cluster_bitacora_SOURCES = \
+    test/telemetry/test_cluster_bitacora.cpp \
+    test/telemetry/Verificar.hpp
+
+test_telemetry_test_cluster_bitacora_LDADD = \
+    libtelemetry.a
+
+test_telemetry_test_telemetry_mpi_SOURCES = \
+    test/telemetry/test_telemetry_mpi.cpp \
+    test/telemetry/Verificar.hpp
+
+test_telemetry_test_telemetry_mpi_LDADD = \
+    libtelemetry.a libmpitransport.a
 
 
 # ==========================================
@@ -161,6 +197,7 @@ test_engine_test_pipeline_api_LDADD = \
     lib/libpipeline_engine.so
 
 endif
+
 
 
 # ==========================================

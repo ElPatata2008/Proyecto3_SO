@@ -1,13 +1,4 @@
-// =============================================================================
-// test_telemetry_mpi.cpp  —  Módulo Diego (Alumno 5): Telemetría y Reducción Global
-// ^ Con MPI real: rango 0 = maestro de prueba, rangos 1..K-2 = trabajadores de
-// ^ prueba, rango K-1 = TelemetryAggregator de verdad.
-// ^   mpirun -np 4 ./test_telemetry_mpi                 caso normal
-// ^   mpirun -np 4 ./test_telemetry_mpi --serialized    fuerza el modo mutex
-// ^   mpirun -np 4 ./test_telemetry_mpi abort           el maestro avisa aborto
-// * El maestro avisa el total al Colector ANTES de que lleguen los resultados,
-// * para probar que recolectar() no termina antes de tiempo.
-// =============================================================================
+
 #include "mpi/MpiCommunicator.hpp"
 #include "telemetry/TelemetryAggregator.hpp"
 #include "Verificar.hpp"
@@ -19,21 +10,19 @@
 #include <string>
 #include <thread>
 
+using namespace std;
 using namespace cluster::mpi;
 using namespace cluster::telemetry;
 
 static const int LOTES_POR_TRABAJADOR = 5;
 static const int PAQUETES_POR_LOTE    = 20;
 
-// * Valores distintos por lote, para que un error de suma se note
 static double normaDe(int chunk)   { return 1.0 + 0.001 * chunk; }
 static double energiaDe(int chunk) { return 480.0 + 0.5 * chunk; }
 
 static void maestroDePrueba(MpiCommunicator& comm, int trabajadores, bool abortar) {
     const int total = trabajadores * LOTES_POR_TRABAJADOR;
-    // ! Aviso adelantado: los trabajadores todavía no mandan nada
     comm.send(total, comm.size() - 1, abortar ? TAG_ABORT : TAG_STOP);
-    // * Los trabajadores esperan este permiso para empezar
     for (int w = 1; w <= trabajadores; ++w) {
         comm.sendSignal(w, TAG_WORK);
     }
@@ -47,7 +36,7 @@ static TelemetriaLocal trabajadorDePrueba(MpiCommunicator& comm, int collector) 
     comm.recvSignal(MASTER_RANK, TAG_WORK);
     TelemetriaLocal local;
     for (int i = 0; i < LOTES_POR_TRABAJADOR; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        this_thread::sleep_for(chrono::milliseconds(5));
         ChunkResult r;
         r.chunkId       = (comm.rank() - 1) * LOTES_POR_TRABAJADOR + i;
         r.workerRank    = comm.rank();
@@ -75,20 +64,20 @@ static void verificarReporte(const ReporteCluster& rep, const TelemetryAggregato
         norma   += normaDe(c);
         energia += energiaDe(c);
     }
-    VERIFICAR(tele.bitacora().cantidad() == static_cast<std::size_t>(total));
+    VERIFICAR(tele.bitacora().cantidad() == static_cast<size_t>(total));
     VERIFICAR(rep.chunksEsperados == total);
     VERIFICAR(rep.chunksProcesados == total);
     VERIFICAR(rep.paquetes == static_cast<long long>(total) * PAQUETES_POR_LOTE);
-    VERIFICAR(std::fabs(rep.normaMalla - norma) < 1e-9);
-    VERIFICAR(std::fabs(rep.energia - energia) < 1e-6);
-    VERIFICAR(std::fabs(rep.computoMs - 5.0 * total) < 1e-9);
+    VERIFICAR(fabs(rep.normaMalla - norma) < 1e-9);
+    VERIFICAR(fabs(rep.energia - energia) < 1e-6);
+    VERIFICAR(fabs(rep.computoMs - 5.0 * total) < 1e-9);
     VERIFICAR(rep.consistente);
     VERIFICAR(rep.abortado == abortar);
     VERIFICAR(rep.trabajadores == trabajadores);
     VERIFICAR(static_cast<int>(rep.porRango.size()) == rep.nodos);
     VERIFICAR(rep.tiempoMs > 0.0);
     VERIFICAR(rep.speedupMedido);
-    VERIFICAR(std::fabs(rep.speedup - 1000.0 / rep.tiempoMs) < 1e-9);
+    VERIFICAR(fabs(rep.speedup - 1000.0 / rep.tiempoMs) < 1e-9);
 
     for (const ResumenRango& f : rep.porRango) {
         VERIFICAR(f.paredMs > 0.0 && f.paredMs <= rep.tiempoMs);
@@ -100,9 +89,8 @@ static void verificarReporte(const ReporteCluster& rep, const TelemetryAggregato
         }
     }
 
-    // * La bitácora por rango queda agrupada y, dentro de cada rango, en orden de llegada
     auto lista = tele.bitacora().ordenadas(ClusterBitacora::Orden::POR_RANGO);
-    for (std::size_t i = 1; i < lista.size(); ++i) {
+    for (size_t i = 1; i < lista.size(); ++i) {
         VERIFICAR(lista[i - 1].rango < lista[i].rango ||
                   (lista[i - 1].rango == lista[i].rango && lista[i - 1].llegadaMs <= lista[i].llegadaMs));
     }
@@ -111,8 +99,8 @@ static void verificarReporte(const ReporteCluster& rep, const TelemetryAggregato
 int main(int argc, char** argv) {
     bool serializado = false, abortar = false;
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--serialized") == 0) serializado = true;
-        if (std::strcmp(argv[i], "abort") == 0)        abortar = true;
+        if (strcmp(argv[i], "--serialized") == 0) serializado = true;
+        if (strcmp(argv[i], "abort") == 0)        abortar = true;
     }
     MpiEnvironment env(argc, argv, serializado ? MPI_THREAD_SERIALIZED : MPI_THREAD_MULTIPLE);
     env.requireMinProcesses(3);
@@ -123,10 +111,9 @@ int main(int argc, char** argv) {
     tele.fijarTiempoBase(1000.0);
     tele.sincronizarInicio();
 
-    // * Probar que recolectar() rechaza rangos que no son el Colector
     if (!env.isCollector()) {
         bool lanzo = false;
-        try { tele.recolectar(); } catch (const std::logic_error&) { lanzo = true; }
+        try { tele.recolectar(); } catch (const logic_error&) { lanzo = true; }
         VERIFICAR(lanzo);
     }
 
@@ -140,7 +127,7 @@ int main(int argc, char** argv) {
         local = trabajadorDePrueba(comm, env.collectorRank());
     }
 
-    std::optional<ReporteCluster> rep = tele.reducir(local);
+    optional<ReporteCluster> rep = tele.reducir(local);
     if (env.isCollector()) {
         VERIFICAR(rep.has_value());
         if (rep) {
@@ -154,7 +141,7 @@ int main(int argc, char** argv) {
 
     const int fallas = comm.reduceSum(g_fallas, MASTER_RANK);
     if (env.isMaster()) {
-        std::printf("[test_telemetry_mpi %d procesos%s%s] %s\n", env.size(),
+        printf("[test_telemetry_mpi %d procesos%s%s] %s\n", env.size(),
                     comm.serialized() ? " mutex" : "", abortar ? " abort" : "",
                     fallas == 0 ? "OK" : "CON FALLAS");
     }
