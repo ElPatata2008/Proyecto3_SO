@@ -1,1 +1,43 @@
-Ver historial del equipo.
+2026-12-10  Rocio Rojas  <rorojas24@alumnos.utalca.cl>
+
+	* configure.ac: opción --disable-cuda para forzar el motor en CPU.
+	* Makefile.am: libcudart se enlaza como biblioteca compartida
+	(-cudart=shared) con rpath, para que aparezca en ldd.
+	* Makefile.am: con --enable-tsan se desactivan los componentes UCX de
+	Open MPI, que chocan con ThreadSanitizer al iniciar MPI.
+
+2026-12-09  Diego Lara  <dlara23@alumnos.utalca.cl>
+
+	* src/telemetry, include/telemetry: TelemetryAggregator y
+	ClusterBitacora (reducciones colectivas y reporte consolidado).
+
+2026-12-09  Benjamin Gálvez  <bgalvez23@alumnos.utalca.cl>
+
+	* src/engine, include/engine: extensión del motor heterogéneo
+	(pipeline_get_metrics, BoundedBuffer, MotorMallaCUDA, SolverFisicaOMP).
+
+2026-12-09  Pedro Morales  <pmorales23@alumnos.utalca.cl>
+
+	* Integración de los módulos en el ejecutable render_cluster.
+
+2026-12-08  Sofia Ureta  <sureta24@alumnos.utalca.cl>
+
+	* src/master, include/master: ClusterMaster y DynamicLoadBalancer.
+
+2026-12-08  Bastian Correa  <bcorrea23@alumnos.utalca.cl>
+
+	* src/worker, include/worker: RenderWorkerNode y EngineAdapter.
+
+2026-12-07  Rocio Rojas  <rorojas24@alumnos.utalca.cl>
+
+	* configure.ac, Makefile.am, hostfile, test/run_tests.sh: sistema de
+	compilación con Autotools y suite make check.
+
+2026-12-07  Pedro Morales  <pmorales23@alumnos.utalca.cl>
+
+	* INSTALL.md: guía de instalación del clúster (Tailscale, SSH, NFS).
+
+2026-12-04  Pedro Morales  <pmorales23@alumnos.utalca.cl>
+
+	* src/mpi, include/mpi: transporte y serialización MPI
+	(MpiEnvironment, PacketSerializer, MpiCommunicator).

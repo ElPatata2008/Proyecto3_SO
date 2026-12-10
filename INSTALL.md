@@ -1,12 +1,14 @@
 # Instalación y configuración del entorno
 
-Equipos conectados con Tailscale sobre WSL. Las IP son propias de cada red: reemplazar `<IP-pc-a>`, etc. por las que entregue `tailscale ip -4`. **pc-a** es el maestro (rank 0).
+Equipos conectados con Tailscale sobre WSL. Las IP son propias de cada red: si se
+repite la instalación en otros equipos, reemplazar las de la tabla por las que
+entregue `tailscale ip -4`. **pc-a** es el maestro (rank 0).
 Si un paso no indica equipo, se hace en todos.
 
 | Equipo | IP Tailscale | Rol final |
 |---|---|---|
 | pc-a | 100.69.191.1   | Maestro (rank 0) |
-| pc-b | 100.97.193.100 | Trabajador (rank 1) |
+| pc-b | 100.102.249.46 | Trabajador (rank 1) |
 | pc-c | 100.98.169.25  | Trabajador (rank 2) |
 | pc-d | 100.77.245.0   | Colector (rank 3) |
 
@@ -23,6 +25,11 @@ En Ubuntu:
     ompi_info | grep "Open MPI:"
 
 La versión debe coincidir en todos (5.0.10).
+
+**CUDA (opcional).** Solo hace falta en el equipo donde se compile con GPU:
+controlador de NVIDIA en Windows y CUDA Toolkit en Ubuntu. Se comprueba con
+`nvidia-smi` y `nvcc --version`. Sin `nvcc`, `./configure` avisa y el motor se
+compila en CPU.
 
 Crear el mismo usuario en todos:
 
@@ -51,11 +58,12 @@ Abrir el enlace que aparece y entrar a la red del grupo. Comprobar con `tailscal
 
 ## 3. Nombres y SSH
 
-Agregar al final de `/etc/hosts` (`sudo nano /etc/hosts`):
+Agregar al final de `/etc/hosts` (`sudo nano /etc/hosts`) en **todos** los equipos:
 
     100.69.191.1 pc-a
-    100.97.193.100 pc-b
-    # agregar pc-c y pc-d cuando tengan IP
+    100.102.249.46 pc-b
+    100.98.169.25 pc-c
+    100.77.245.0 pc-d
 
 Luego:
 
@@ -66,7 +74,9 @@ Luego:
 
     ssh-keygen -t ed25519          # Enter a todo, sin passphrase
     ssh-copy-id mpiuser@pc-a       # también a sí mismo
-    ssh-copy-id mpiuser@pc-b       # repetir con pc-c y pc-d
+    ssh-copy-id mpiuser@pc-b
+    ssh-copy-id mpiuser@pc-c
+    ssh-copy-id mpiuser@pc-d
     ssh pc-b hostname              # no debe pedir contraseña
 
 ## 5. Decirle a MPI que use Tailscale
@@ -204,21 +214,55 @@ Copiar el archivo entregado a la carpeta compartida y descomprimirlo (desde la c
     tar -xzf Proyecto3_Equipo1.tar.gz
     cd Proyecto3_Equipo1-1.0
 
-Compilar y probar:
+Compilar y probar en un solo equipo:
 
     ./configure
     make
     make check
 
-`make check` prueba en un solo equipo. Para probar entre equipos, revisar que `hostfile` tenga sus nombres y ejecutar:
+`./configure` usa CUDA si encuentra `nvcc`; si no, compila el motor en CPU.
+Para forzar la versión en CPU: `./configure --disable-cuda`.
 
-    timeout 60 mpirun --oversubscribe -np 3 --hostfile hostfile $PWD/test/test_mpi_transport
+Como la carpeta es compartida, el programa compilado lo ven los cuatro equipos
+en la misma ruta. Si se compiló con CUDA, cada equipo necesita `libcudart.so`
+en la ruta que indica `ldd` (normalmente `/usr/local/cuda/lib64`); si falta,
+compilar con `--disable-cuda`.
 
-Para ThreadSanitizer:
+## 9. Ejecutar el clúster (desde pc-a)
+
+Revisar que `hostfile` liste los cuatro equipos con `slots=1`:
+
+    pc-a slots=1
+    pc-b slots=1
+    pc-c slots=1
+    pc-d slots=1
+
+El orden define los roles: pc-a es el Maestro (rank 0), pc-b y pc-c los
+Trabajadores (ranks 1 y 2) y pc-d el Colector (rank 3). Primero se comprueba
+que MPI arranca en los cuatro:
+
+    mpirun --hostfile hostfile -np 4 hostname
+
+Luego se ejecuta el programa:
+
+    mpirun --hostfile hostfile -np 4 ./render_cluster test/escenario_global.work
+
+Debe terminar con el reporte consolidado y `Consistencia bitacora/reduccion : OK`.
+
+Para ver las bibliotecas enlazadas:
+
+    ldd render_cluster lib/libpipeline_engine.so
+
+## 10. ThreadSanitizer
 
     make clean
-    ./configure --enable-tsan
+    ./configure --enable-tsan --disable-cuda
     make check
+
+ThreadSanitizer se ejecuta sobre el motor en CPU (con CUDA da fallas propias de
+la combinación). Con esta opción el `Makefile` desactiva los componentes UCX de
+Open MPI durante las pruebas, porque chocan con ThreadSanitizer al iniciar MPI.
+Para volver al modo normal: `make clean && ./configure && make`.
 
 ## Problemas frecuentes
 
@@ -228,6 +272,8 @@ Para ThreadSanitizer:
 | SSH: `Connection timed out` | Revisar `tailscale status` en ambos |
 | `mpirun` se queda pegado | Revisar el paso 5 en todos los equipos |
 | Aviso `invalid if_inexclude` | Borrar `~/.prte/mca-params.conf` en todos |
-| `prted: command not found` | Comparar versiones de Open MPI |
+| `prted: command not found` (código 127) | Comparar versiones de Open MPI; deben ser iguales en todos |
 | Desaparecen los nombres pc-a, pc-b | Revisar `generateHosts=false` |
 | `couldn't open the help file` | Leer el error que aparece debajo |
+| `libcudart.so... not found` | Instalar CUDA en ese equipo o compilar con `--disable-cuda` |
+| La carpeta `/opt/rendercluster` aparece vacía | Montarla de nuevo (paso 7); pc-a debe estar encendido |

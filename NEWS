@@ -1,1 +1,8 @@
-1.0: transporte MPI y Autotools.
+1.0 (2026-12-10)
+
+  * Clúster MPI completo: maestro, trabajadores y colector (render_cluster).
+  * Motor heterogéneo (libpipeline_engine.so) con CUDA y respaldo en CPU.
+  * Compilación con Autotools: ./configure, make, make check, make dist.
+  * Pruebas con ThreadSanitizer: ./configure --enable-tsan --disable-cuda.
+  * hostfile para 4 equipos (pc-a a pc-d) e INSTALL.md con la configuración
+    de Tailscale, SSH sin contraseña y NFS.
