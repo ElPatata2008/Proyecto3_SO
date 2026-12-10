@@ -13,16 +13,59 @@ principal que los une es `src/main.cpp` (ejecutable `render_cluster`).
 
 ## Compilar
 
+El proyecto utiliza GNU Autotools para configurar, compilar y ejecutar las pruebas automatizadas.
+
+### Compilación normal (MPI + CUDA + OpenMP)
+
 ```bash
 autoreconf -fi
-./configure                 # agrega --enable-tsan para compilar con ThreadSanitizer
+./configure
 make
-make check                  # 7 suites de pruebas de todos los módulos
+make check
 ```
 
-Si `configure` no encuentra `nvcc`, el motor de mallas usa el respaldo en CPU
-(`src/engine/MotorMallaCPU.cpp`, mismo cálculo que el kernel CUDA). Así el
-programa se compila y prueba en cualquier equipo; en los nodos con GPU se usa CUDA.
+Esta configuración detecta las herramientas y dependencias disponibles, incluyendo `mpicxx` y `nvcc`. Cuando CUDA está disponible, se compila el motor utilizando CUDA.
+
+### Compilación con ThreadSanitizer
+
+Para realizar las pruebas de concurrencia con ThreadSanitizer se utiliza el motor CPU, deshabilitando CUDA:
+
+```bash
+make clean
+autoreconf -fi
+./configure --enable-tsan --disable-cuda
+make
+make check
+```
+
+La configuración TSan utiliza las opciones de compilación `-fsanitize=thread` y las variables de entorno configuradas en `Makefile.am` para las pruebas MPI.
+
+Las pruebas con TSan y la compilación normal con CUDA se realizan por separado.
+
+### Resultados de las pruebas
+
+La suite automatizada contiene 7 pruebas.
+
+Resultado obtenido con ThreadSanitizer:
+
+```text
+# TOTAL: 7
+# PASS: 7
+# SKIP: 0
+# FAIL: 0
+# ERROR: 0
+```
+
+Resultado obtenido con la compilación normal:
+
+```text
+# TOTAL: 7
+# PASS: 7
+# SKIP: 0
+# FAIL: 0
+# ERROR: 0
+```
+
 
 ## Ejecutar
 
@@ -204,21 +247,68 @@ Son colectivas: **todos** los rangos (incluido el Maestro) deben llamarlas en el
 Verificado con 3, 5 y 8 procesos en ambos modos (60 ejecuciones sin fallas) y con
 ThreadSanitizer sin carreras de datos en el código del módulo.
 
-## Para el Alumno 6 (build)
+---
 
-- Fuentes: `src/mpi/*.cpp`; headers: `include/mpi/*.hpp` (incluir con `-Iinclude`).
-- Estándar: `-std=c++20` (las pruebas usan `std::jthread`).
-- Definir `-DOMPI_SKIP_MPICXX`: evita las antiguas bindings C++ de MPI (`libmpi_cxx`),
-  que no existen en OpenMPI 5.
-- Pruebas: `test/test_mpi_transport.cpp`, ejecutar con `mpirun -np 3` (o más).
-- ThreadSanitizer: compilar con `-fsanitize=thread` y ejecutar con
-  `PMIX_MCA_gds=hash TSAN_OPTIONS=suppressions=test/tsan.supp mpirun -x PMIX_MCA_gds -x TSAN_OPTIONS ...`
-  (`PMIX_MCA_gds=hash` evita un choque conocido entre TSan y la memoria compartida de PMIx).
-- Las etiquetas extra (`TAG_RESULT = 10`) están en `MpiTags.hpp`.
+# Módulo Alumno 6 — Build Distribuido y Testing
+
+Responsable de la configuración del sistema de compilación mediante GNU Autotools, integración de MPI y CUDA, configuración de las pruebas automatizadas y validación con ThreadSanitizer.
+
+## Archivos de configuración
+
+| Archivo | Responsabilidad |
+|---|---|
+| `configure.ac` | Configuración y detección de herramientas de compilación MPI y CUDA. |
+| `Makefile.am` | Definición de compilación, bibliotecas, ejecutables y pruebas automatizadas. |
+| `hostfile` | Configuración de los equipos utilizados por MPI. |
+| `test/tsan.supp` | Supresiones utilizadas durante las pruebas ThreadSanitizer. |
+
+## ThreadSanitizer y MPI
+
+Para ejecutar las pruebas con ThreadSanitizer se utiliza la configuración CPU, deshabilitando CUDA.
+
+En `Makefile.am` se configuran las variables de entorno utilizadas durante las pruebas:
+
+- `TSAN=1`
+- `TSAN_OPTIONS`
+- `PMIX_MCA_gds=hash`
+- `OMPI_MCA_pml=ob1`
+- `OMPI_MCA_btl=^uct`
+- `OMPI_MCA_osc=^ucx`
+- `OMPI_MCA_coll=^ucc`
+
+Esta configuración permite ejecutar las pruebas MPI con los componentes seleccionados de OpenMPI y PMIx.
+
+## Validaciones realizadas
+
+- Compilación normal del proyecto con MPI y CUDA.
+- Compilación instrumentada con ThreadSanitizer.
+- Ejecución de las 7 pruebas automatizadas mediante `make check`.
+- Verificación de bibliotecas dinámicas mediante `ldd`.
+- Ejecución distribuida mediante MPI utilizando cuatro procesos.
+- Verificación de los resultados consolidados del clúster.
+
+## Resultado de ejecución distribuida
+
+Con cuatro procesos MPI se obtuvo la siguiente distribución:
+
+| Rank | Rol | Chunks procesados | Paquetes |
+|---:|---|---:|---:|
+| 0 | Maestro | 0 | 0 |
+| 1 | Trabajador | 1 | 20 |
+| 2 | Trabajador | 15 | 300 |
+| 3 | Colector | 0 | 0 |
+
+Resultado consolidado:
+
+```text
+Chunks procesados : 16 / 16
+Paquetes totales  : 320
+Consistencia bitacora/reduccion : OK
+```
 
 ---
 
-# Módulo Bastián (Alumno 3) — Nodo Trabajador y Adaptador
+# Módulo Alumno 3 — Nodo Trabajador y Adaptador
 
 Corre en los rangos 1 .. K-2. Recibe lotes del Maestro, los procesa con
 `libpipeline_engine.so` y manda el resultado al Colector y al Maestro.
@@ -281,10 +371,3 @@ make check                                       # incluye test/worker/run_worke
 ./test/worker/probar_con_motor.sh /ruta/motor    # con la .so real (include/ y lib/)
 ```
 
-## Notas para el resto
-
-- Sofía: el nodo no pide su primer lote; el Maestro le manda uno de entrada.
-- Sofía / Diego: `ejecutar()` puede lanzar `MpiError` si se cae la red. Conviene atraparlo en el main y llamar a `comm.abort()`.
-- Diego: `nodo.resumen()` trae los totales del nodo para el `reduceSum`.
-- `pipeline_get_metrics()` ya está en `pipeline_api.h`; el adaptador la usa directamente.
-- `EngineAdapter.cpp` se compila en `render_cluster` y en `test/worker/test_engine_adapter`, enlazados con la .so.
