@@ -1,0 +1,38 @@
+CXX = g++
+NVCC = nvcc
+
+CXXFLAGS = -std=c++20 -O2 -fPIC -fopenmp -pthread -Iinclude
+NVCCFLAGS = -std=c++20 -O2 -Xcompiler -fPIC -Iinclude
+
+BUILD = build/engine
+LIB = lib/libpipeline_engine.so
+
+OBJETOS = $(BUILD)/pipeline_api.o \
+          $(BUILD)/SolverFisicaOMP.o \
+          $(BUILD)/MotorMallaCUDA.o
+
+all: $(LIB)
+
+$(BUILD):
+	mkdir -p $(BUILD)
+
+$(BUILD)/pipeline_api.o: src/engine/pipeline_api.cpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/SolverFisicaOMP.o: src/engine/SolverFisicaOMP.cpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/MotorMallaCUDA.o: src/engine/MotorMallaCUDA.cu | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) -c $< -o $@
+
+$(LIB): $(OBJETOS)
+	mkdir -p lib
+	$(NVCC) -shared $(OBJETOS) \
+	-Xcompiler -fopenmp \
+	-Xcompiler -pthread \
+	-o $(LIB)
+
+clean:
+	rm -rf build lib/libpipeline_engine.so
+
+.PHONY: all clean
