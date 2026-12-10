@@ -18,7 +18,16 @@ AM_PROG_AR
 # Compilador CUDA
 AC_ARG_VAR([NVCC], [Compilador CUDA])
 
-AC_PATH_PROG([NVCC], [nvcc], [no])
+AC_ARG_ENABLE(
+    [cuda],
+    [AS_HELP_STRING([--disable-cuda], [No usar CUDA aunque exista nvcc (motor en CPU)])]
+)
+
+AS_IF(
+    [test "x$enable_cuda" = xno],
+    [NVCC=no],
+    [AC_PATH_PROG([NVCC], [nvcc], [no])]
+)
 
 # La condición debe ir en la misma línea que AM_CONDITIONAL: si queda en
 # una línea aparte, ./configure sale con "syntax error near unexpected token ;".

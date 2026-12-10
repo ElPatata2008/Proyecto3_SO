@@ -178,6 +178,8 @@ if HAVE_CUDA_COMPILER
 	    -Xcompiler=-fopenmp \
 	    -Xcompiler=-pthread \
 	    -Xlinker -soname=libpipeline_engine.so \
+        -cudart=shared \
+	    -Xlinker -rpath,$(dir $(NVCC))../lib64 \
 	    -lgomp \
 	    $(ENGINE_TSAN_LINKFLAGS) \
 	    -o $@
@@ -284,7 +286,12 @@ AM_TESTS_ENVIRONMENT += \
     TSAN=1; \
     TSAN_OPTIONS='suppressions=$(abs_top_srcdir)/test/tsan.supp'; \
     PMIX_MCA_gds=hash; \
-    export TSAN TSAN_OPTIONS PMIX_MCA_gds;
+    OMPI_MCA_pml=ob1; \
+    OMPI_MCA_btl='^uct'; \
+    OMPI_MCA_osc='^ucx'; \
+    OMPI_MCA_coll='^ucc'; \
+    export TSAN TSAN_OPTIONS PMIX_MCA_gds \
+    OMPI_MCA_pml OMPI_MCA_btl OMPI_MCA_osc OMPI_MCA_coll;
 endif
 
 
